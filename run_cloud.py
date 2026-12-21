@@ -2,6 +2,7 @@
 from the live-data feed). Stops at the first failing step, so a broken download never
 retrains the models on bad data."""
 import datetime
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,8 +20,11 @@ STEPS = [
     ["step12_score_model.py"],
     ["step13_tonight.py"],
 ]
-# The chance correction (step 14) needs your cards, which never go to GitHub: it is run on
-# the PC and models/calibration.json is uploaded from there.
+# The chance correction (step 14, made-up galleries, about 4 minutes): every Monday, when asked
+# (CALIBRATE=1, the "calibrate" box on a manual run), or if there is none yet.
+work = Path(os.environ.get("SNBA_WORK", Path(__file__).resolve().parent))
+if today.weekday() == 0 or os.environ.get("CALIBRATE") == "1" or not (work / "models" / "calibration.json").exists():
+    STEPS.append(["step14_backtest.py"])
 
 here = Path(__file__).resolve().parent
 for step in STEPS:

@@ -1,12 +1,14 @@
-"""Step 14: replay past nights with your cards to (1) correct the chance estimates and
-(2) set the play threshold for each step.
+"""Step 14: replay past nights to (1) correct the chance estimates and (2) set the play
+threshold for each step. Runs on GitHub once a week, with made-up galleries (no real cards).
 
-For every past night of this season and last (4+ games), it picks the best lineup from your
-cards for each Arcade target, records the simulated chance and whether that lineup really
-cleared the target, then fits a correction (logistic on the simulated chance and the target).
-The threshold for a step is the corrected chance that marks the best 10% of nights.
+For every past night of this season and last (4+ games), and for each of N_GALLERIES made-up
+galleries, it picks the best lineup for each Arcade target, records the simulated chance and
+whether that lineup really cleared the target, then fits a correction (logistic on the
+simulated chance and the target). The overconfidence being corrected comes from the score
+model, so it doesn't depend on whose cards are used; many galleries just give more test lineups.
 
-Caveat: uses your current cards and current star ratings for past nights.
+A made-up gallery: each player with Arcade stars is owned with some chance (varied by gallery),
+with a random edition bonus. Uses current star ratings for past nights.
 Output: models/calibration.json, data/processed/backtest.parquet
 """
 import json
@@ -24,26 +26,37 @@ from lineup import ARCADE_TARGETS, best_lineups, blend_with_sorare, max_projecti
 TOP_SHARE = {150: 0.5, 180: 0.5, 210: 0.25, 230: 0.25, 260: 0.10, 290: 0.10}
 
 
-def my_pool():
-    cards = pd.read_parquet(RAW / "my_cards.parquet").dropna(subset=["bonus"])
+N_GALLERIES = 8
+OWN_SHARE = [0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]  # share of players owned, one per gallery
+EDITIONS = [1.0, 1.05, 1.10, 1.15, 1.20, 1.30]               # Standard .. Legendary
+EDITION_P = [0.45, 0.35, 0.12, 0.05, 0.02, 0.01]
+
+
+def made_up_gallery(i):
+    """Gallery i: random owned players and editions, current Arcade stars (public data)."""
+    rng = np.random.default_rng(1000 + i)
+    sp = pd.read_parquet(RAW / "sorare_players.parquet")[["slug", "arcadeStars"]].dropna()
     mp = pd.read_parquet(PROCESSED / "player_map.parquet")[["player_slug", "PLAYER_ID"]]
-    cards = cards.merge(mp, on="player_slug").sort_values("bonus", ascending=False).drop_duplicates("PLAYER_ID")
-    return cards[["PLAYER_ID", "arcade_stars", "bonus"]].rename(columns={"arcade_stars": "stars"})
+    g = sp.rename(columns={"slug": "player_slug", "arcadeStars": "stars"}).merge(mp, on="player_slug")
+    g = g[rng.random(len(g)) < OWN_SHARE[i % len(OWN_SHARE)]].copy()
+    g["bonus"] = rng.choice(EDITIONS, size=len(g), p=EDITION_P)
+    return g.drop_duplicates("PLAYER_ID")[["PLAYER_ID", "stars", "bonus"]]
 
 
 def main():
     p = pd.read_parquet(PROCESSED / "predictions.parquet")
     p = blend_with_sorare(p[p["SEASON"] >= p["SEASON"].max() - 1])
-    pool_all = p.merge(my_pool(), on="PLAYER_ID")
-    pool_all = pool_all[pool_all["INJ_STATUS"].isin(["None", "Available", "Probable"])]
+    p = p[p["INJ_STATUS"].isin(["None", "Available", "Probable"])]
     rows = []
-    for d, pool in pool_all.groupby("GAME_DATE"):
+    for gi in range(N_GALLERIES):
+      pool_all = p.merge(made_up_gallery(gi), on="PLAYER_ID")
+      for d, pool in pool_all.groupby("GAME_DATE"):
         if pool["GAME_ID"].nunique() < 4:
             continue
-        r = {"date": d, "games": pool["GAME_ID"].nunique()}
+        r = {"gallery": gi, "date": d, "games": pool["GAME_ID"].nunique()}
         lu = max_projection_lineup(pool.dropna(subset=["SORARE_PROJ"]), "SORARE_PROJ")
         r["current_method_total"] = None if lu is None else float((lu["SORARE"] * lu["bonus"]).sum())
-        for t, res in best_lineups(pool, ARCADE_TARGETS, n_sims=8000).items():
+        for t, res in best_lineups(pool, ARCADE_TARGETS, n_sims=4000, seed=gi).items():
             r[f"total_{t}"] = float((res[0]["SORARE"] * res[0]["bonus"]).sum())
             r[f"p_{t}"] = res[1]
         rows.append(r)
@@ -68,9 +81,11 @@ def main():
                         "clear rate on those nights": round(top["hit"].mean(), 3),
                         "clear rate on all nights": round(d["hit"].mean(), 3)})
     (MODELS / "calibration.json").write_text(json.dumps(
-        {"calibration": cal, "thresholds": thresholds, "top_share": {str(k): v for k, v in TOP_SHARE.items()}, "nights": len(bt)}, indent=1))
+        {"calibration": cal, "thresholds": thresholds, "top_share": {str(k): v for k, v in TOP_SHARE.items()},
+         "nights": int(bt["date"].nunique()), "galleries": N_GALLERIES, "lineups": len(bt),
+         "made": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}, indent=1))
     print(pd.DataFrame(summary).to_string(index=False))
-    log.info("saved calibration.json from %d nights", len(bt))
+    log.info("saved calibration.json from %d nights x %d made-up galleries: %s", bt["date"].nunique(), N_GALLERIES, cal)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "30 9 * * *"   # 09:30 UTC = 09:30 Lisbon in winter, 10:30 in summer; all games are final by then
   workflow_dispatch:
+    inputs:
+      calibrate:
+        description: "Also redo the chance correction (otherwise Mondays only)"
+        type: boolean
+        default: false
 concurrency:
   group: data-branch
   cancel-in-progress: false
@@ -16,6 +21,7 @@ jobs:
     env:
       SNBA_WORK: ${{ github.workspace }}/work
       SORARE_API_KEY: ${{ secrets.SORARE_API_KEY }}
+      CALIBRATE: ${{ github.event.inputs.calibrate == 'true' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
