@@ -79,9 +79,12 @@ def day(d, today):
         return None  # retry next run
     out = []
     for e in sb.get("events", []):
-        comp = e["competitions"][0]
-        teams = {c["homeAway"]: TEAM_FIX.get(c["team"]["abbreviation"], c["team"]["abbreviation"])
-                 for c in comp["competitors"]}
+        try:
+            comp = e["competitions"][0]
+            teams = {c["homeAway"]: TEAM_FIX.get(c["team"]["abbreviation"], c["team"]["abbreviation"])
+                     for c in comp["competitors"]}
+        except (KeyError, IndexError, TypeError):
+            continue  # All-Star games, playoff slots with no teams yet, etc.
         home, away = teams.get("home"), teams.get("away")
         line = best(comp.get("odds"), home, away)
         if line is None or d < today:  # past games: the summary page keeps the lines
