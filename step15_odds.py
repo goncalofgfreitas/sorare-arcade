@@ -24,7 +24,8 @@ URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 H = {"User-Agent": "Mozilla/5.0"}
 # ESPN abbreviations that differ from nba.com's
 TEAM_FIX = {"GS": "GSW", "NY": "NYK", "SA": "SAS", "NO": "NOP", "UTAH": "UTA", "WSH": "WAS"}
-PROVIDER_RANK = {"consensus": 0, "ESPN BET": 1, "DraftKings": 2}
+PROVIDER_RANK = {"consensus": 0, "ESPN BET": 1, "DraftKings": 2, "Draft Kings": 2}
+CORE = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba"
 OUT = RAW / "odds.parquet"
 START = "2022-10-18"  # first day of 2022-23
 
@@ -62,6 +63,8 @@ def best(entries, home, away):
     rows = []
     for o in entries or []:
         name = (o.get("provider") or {}).get("name", "")
+        if "live" in name.lower():
+            continue  # in-game lines, not the pre-game ones
         sp, tot = parse_line(o, home, away)
         if sp is not None or tot is not None:
             rows.append((PROVIDER_RANK.get(name, 9), name, sp, tot))
@@ -90,6 +93,9 @@ def day(d, today):
         if line is None or d < today:  # past games: the summary page keeps the lines
             summ = get(f"{URL}/summary?event={e['id']}")
             line = best((summ or {}).get("pickcenter"), home, away) or line
+        if line is None or line[1] is None:  # 2023-24 and 2024-25: only ESPN's core odds feed has them
+            core = get(f"{CORE}/events/{e['id']}/competitions/{e['id']}/odds")
+            line = best((core or {}).get("items"), home, away) or line
         prov, sp, tot = line if line else (None, None, None)
         out.append({"date_et": d, "espn_id": e["id"], "home": home, "away": away,
                     "home_spread": sp, "total": tot, "provider": prov})
@@ -100,6 +106,9 @@ def main(start=START):
     today = datetime.now(ZoneInfo("America/New_York")).date()
     old = pd.read_parquet(OUT) if OUT.exists() else pd.DataFrame(columns=["date_et"])
     have = set(old["date_et"]) if len(old) else set()
+    if len(old):  # past dates where no game got a line: try again
+        no_line = old.groupby("date_et")["home_spread"].apply(lambda x: x.isna().all())
+        have -= set(no_line[no_line].index)
     redo_from = (today - timedelta(days=3)).isoformat()
     dates = [d.date().isoformat() for d in pd.date_range(start, today)]
     # NBA season months only (Oct-Jun), and skip dates already stored (except the last 3 days)
