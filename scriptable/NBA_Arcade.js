@@ -21,9 +21,6 @@ const USABLE = ["None", "Available", "Probable"];  // NBA report statuses that c
 const MANUAL_OUT = [];         // names to leave out by hand, e.g. ["Jayson Tatum"]
 const FORCE_STEP = null;       // e.g. 5 to look at step 5 whatever your board says
 const STALE_AFTER_MIN = 90;    // warn if tonight.json is older than this
-const INJURY_URL = "https://raw.githubusercontent.com/goncalofgfreitas/nba-injuries/main/injuries.json";
-const LINEUPS_URL = "https://stats.nba.com/js/data/leaders/00_daily_lineups_";  // + YYYYMMDD.json
-const EXPECTED_TRUST = 0.9;    // how often an "Expected" (not yet confirmed) starter really starts
 
 // ---------- Auth (same as NBA2) ----------
 async function getBcrypt() {
@@ -128,72 +125,28 @@ async function fetchTonight() {
   return await req.loadJSON();
 }
 
-// Live NBA injury report (your nba-injuries job, every 15 min): {normalised name: status}
-const STATUS_CASE = { OUT: "Out", DOUBTFUL: "Doubtful", QUESTIONABLE: "Questionable", PROBABLE: "Probable", AVAILABLE: "Available" };
-async function fetchInjuries(todayET) {
-  try {
-    const req = new Request(`${INJURY_URL}?t=${Date.now()}`);
-    req.timeoutInterval = 10;
-    const d = await req.loadJSON();
-    if (!d?.ok || d.date_et !== todayET || !d.players) return null;
-    const map = new Map();
-    for (const [name, st] of Object.entries(d.players)) map.set(normName(name), STATUS_CASE[String(st).toUpperCase()] || String(st));
-    return { map, at: d.generated_at_utc };
-  } catch (e) { return null; }
-}
-
-// nba.com's lineups for tonight: {personId: {start: true, confirmed, inactive}}, plus the teams listed
-async function fetchLineups(todayET) {
-  try {
-    const req = new Request(`${LINEUPS_URL}${todayET.replace(/-/g, "")}.json`);
-    req.headers = { "User-Agent": "Mozilla/5.0", "Referer": "https://www.nba.com/", "Origin": "https://www.nba.com" };
-    req.timeoutInterval = 10;
-    const d = await req.loadJSON();
-    const players = new Map(), teams = new Map();
-    for (const g of d.games || []) for (const side of ["homeTeam", "awayTeam"]) {
-      const t = g[side];
-      const ps = t?.players || [];
-      const starters = ps.filter((p) => p.position && p.rosterStatus !== "Inactive");
-      if (starters.length >= 5) teams.set(t.teamAbbreviation, starters.every((p) => p.lineupStatus === "Confirmed"));
-      for (const p of ps) players.set(p.personId, {
-        start: !!p.position, confirmed: p.lineupStatus === "Confirmed", inactive: p.rosterStatus === "Inactive" });
-    }
-    return { players, teams };
-  } catch (e) { return null; }
-}
-
-const CHAR_MAP = { "ø": "o", "đ": "d", "ł": "l", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i" };
-function normName(name) {
-  let s = String(name || "").toLowerCase().replace(/[øđłßæœı]/g, (c) => CHAR_MAP[c]);
-  s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[.'’`]/g, "").replace(/-/g, " ");
-  const parts = s.split(/\s+/).filter(Boolean);
-  while (parts.length > 1 && ["jr", "sr", "ii", "iii", "iv", "v"].includes(parts[parts.length - 1])) parts.pop();
-  return parts.join(" ");
-}
-
 // ---------- Simulation and optimiser (same method as lineup.py) ----------
 const QS = [0.1, 0.25, 0.5, 0.75, 0.9];
 
 // One player's simulated scores (edition bonus applied), from his 10/25/50/75/90% values.
-// With a lineup known, each simulated night first draws whether he starts (chance p.pStart),
-// then uses the 'if he starts' or 'if he comes off the bench' range.
-function drawFrom(q) {
-  const u = Math.random();
-  if (u > 0.9) return q[4] - 1.07 * Math.log(1 - Math.random()) * (q[4] - q[3]);  // exponential tail above 90%
-  const xs = [q[0] - 1.5 * (q[1] - q[0]), ...q];
-  const ps = [0, ...QS];
-  let k = 0;
-  while (k < ps.length - 2 && u > ps[k + 1]) k++;
-  return xs[k] + (u - ps[k]) / (ps[k + 1] - ps[k]) * (xs[k + 1] - xs[k]);
-}
-
 function simulatePlayer(p, n) {
-  const usual = [p.q10, p.q25, p.q50, p.q75, p.q90];
-  const start = p.start ? p.start.slice(1) : usual, bench = p.bench ? p.bench.slice(1) : usual;
+  const q = [p.q10, p.q25, p.q50, p.q75, p.q90];
+  const lo = q[0] - 1.5 * (q[1] - q[0]);
+  const xs = [lo, ...q];
+  const ps = [0, ...QS];
+  const tail = q[4] - q[3];
   const out = new Float64Array(n);
   for (let i = 0; i < n; i++) {
-    const q = p.pStart == null ? usual : (Math.random() < p.pStart ? start : bench);
-    out[i] = drawFrom(q) * p.bonus;
+    const u = Math.random();
+    let v;
+    if (u > 0.9) {
+      v = q[4] - 1.07 * Math.log(1 - Math.random()) * tail;  // exponential tail above 90%
+    } else {
+      let k = 0;
+      while (k < ps.length - 2 && u > ps[k + 1]) k++;
+      v = xs[k] + (u - ps[k]) / (ps[k + 1] - ps[k]) * (xs[k + 1] - xs[k]);
+    }
+    out[i] = v * p.bonus;
   }
   return out;
 }
@@ -270,7 +223,7 @@ function correctedChance(p, target, cal) {
 }
 
 // ---------- Build tonight's pool from your cards ----------
-function buildPool(cards, tonight, liveInj, lineups) {
+function buildPool(cards, tonight) {
   const bySlug = new Map(tonight.players.map((p) => [p.player_slug, p]));
   const best = new Map();
   const notes = [];
@@ -282,20 +235,9 @@ function buildPool(cards, tonight, liveInj, lineups) {
     if (!t) continue;  // not playing tonight (or not in the model yet)
     if (MANUAL_OUT.includes(a.displayName)) continue;
     const sorareFlag = (a.activeInjuries || []).length > 0;
-    // the live report (if it has today's) decides; otherwise the one inside tonight.json
-    const injury = liveInj ? (liveInj.map.get(normName(a.displayName)) || "None") : t.injury;
-    if (!USABLE.includes(injury)) { notes.push(`${a.displayName}: ${injury}`); continue; }
-    if (injury === "None" && sorareFlag) { notes.push(`${a.displayName}: Sorare injury flag`); continue; }
-    // role from nba.com's lineups, when his team's are out
-    let pStart = null, role = "";
-    const lu = lineups?.players.get(t.nba_id);
-    if (lu?.inactive) { notes.push(`${a.displayName}: inactive (lineups)`); continue; }
-    if (t.start && lineups?.teams.has(t.team)) {
-      const confirmed = lineups.teams.get(t.team);
-      if (lu?.start) { pStart = confirmed || lu.confirmed ? 1 : EXPECTED_TRUST; role = confirmed || lu.confirmed ? "starting ✓" : "starting (expected)"; }
-      else { pStart = confirmed ? 0 : 1 - EXPECTED_TRUST; role = confirmed ? "bench ✓" : "bench (expected)"; }
-    }
-    const row = { ...t, injury, pStart, role, name: a.displayName, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
+    if (!USABLE.includes(t.injury)) { notes.push(`${a.displayName}: ${t.injury}`); continue; }
+    if (t.injury === "None" && sorareFlag) { notes.push(`${a.displayName}: Sorare injury flag`); continue; }
+    const row = { ...t, name: a.displayName, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
     const cur = best.get(a.slug);
     if (!cur || bonus > cur.bonus) best.set(a.slug, row);
   }
@@ -312,9 +254,7 @@ HEADERS = {
   "JWT-AUD": AUD,
 };
 
-const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const [cards, board, tonight, liveInj, lineups] = await Promise.all(
-  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchLineups(todayET0)]);
+const [cards, board, tonight] = await Promise.all([fetchCards(), fetchBoard(), fetchTonight()]);
 
 const lines = [];
 const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -342,19 +282,15 @@ if (FORCE_STEP) {
 }
 
 let result = null, chance = null;
-const { pool, notes } = tonight.ok ? buildPool(cards, tonight, liveInj, lineups) : { pool: [], notes: [] };
+const { pool, notes } = tonight.ok ? buildPool(cards, tonight) : { pool: [], notes: [] };
 if (tonight.ok) {
   result = bestLineup(pool, target);
   if (result) chance = correctedChance(result.p, target, tonight.calibration);
 }
 
 // ---------- Output ----------
-// the range to show: the one for his most likely role tonight
-const shownQ = (p) => p.pStart != null && p.pStart >= 0.5 && p.start ? p.start.slice(1)
-  : p.pStart != null && p.pStart < 0.5 && p.bench ? p.bench.slice(1) : [p.q10, p.q25, p.q50, p.q75, p.q90];
-const rangeText = (p) => { const q = shownQ(p); return `range ${Math.round(q[0] * p.bonus)}–${Math.round(q[4] * p.bonus)} · mid ${Math.round(q[2] * p.bonus)}`; };
 const pct = (x) => `${Math.round(x * 100)}%`;
-const team = result ? result.team.map((i) => pool[i]).sort((a, b) => shownQ(b)[2] * b.bonus - shownQ(a)[2] * a.bonus) : [];
+const team = result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 lines.push(boardLine);
 const expected = result ? Math.round(result.mean) : null;
 const sign = result ? (expected > target ? ">" : expected < target ? "<" : "=") : "";
@@ -363,7 +299,7 @@ if (result) {
   lines.push(`Expected ${expected} ${sign} Target ${target}`);
   for (const p of team) {
     const game = p.home !== 0 ? `${p.team} v ${p.opp}` : `${p.opp} v ${p.team}`;  // home team first
-    lines.push(`${p.name} ${p.stars}★ (${game}) · ${rangeText(p)}${p.role ? " · " + p.role : ""}${p.injury !== "None" ? " · " + p.injury : ""}`);
+    lines.push(`${p.name} ${p.stars}★ (${game}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
   }
   lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16`);
 } else if (tonight.ok) {
@@ -371,7 +307,7 @@ if (result) {
 }
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
-  ? `${tonight.games} games · ${pool.length} of your players · injuries: ${liveInj ? "live NBA report" : "from tonight.json (live report not available)"} · lineups: ${lineups ? `${[...lineups.teams.values()].filter(Boolean).length} teams confirmed, ${[...lineups.teams.values()].filter((v) => !v).length} expected` : "not available"} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
+  ? `${tonight.games} games · ${pool.length} of your players · injuries: ${tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
   : "";
 console.log(lines.join("\n") + "\n" + info);
 if (notes.length) console.log("Left out: " + notes.join("; "));
@@ -410,7 +346,7 @@ if (config.runsInApp) {
       // left: player, stars and range; right: his team (bright) and the opponent (dimmed)
       const c = row.addText(
         `${p.name}  ${p.stars}★`,
-        `${rangeText(p)}${p.role ? " · " + p.role : ""}${p.injury !== "None" ? " · " + p.injury : ""}`
+        `range ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)} · mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`
       );
       c.widthWeight = 60;
       c.titleFont = Font.semiboldSystemFont(16);

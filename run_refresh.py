@@ -35,7 +35,6 @@ run("step9_player_map.py")
 run("step10_features.py")
 run("step11_minutes_model.py", tail=12)
 run("step12_score_model.py", tail=12)
-run("step12b_starter_models.py")
 run("step13_tonight.py")
 if datetime.date.today().weekday() == 0 or not Path("models/calibration.json").exists():
     run("step14_backtest.py", tail=12)

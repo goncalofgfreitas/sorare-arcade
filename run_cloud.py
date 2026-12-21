@@ -17,7 +17,6 @@ STEPS = [
     ["step10_features.py"],
     ["step11_minutes_model.py"],
     ["step12_score_model.py"],
-    ["step12b_starter_models.py"],
     ["step13_tonight.py"],
 ]
 # The chance correction (step 14) needs your cards, which never go to GitHub: it is run on
