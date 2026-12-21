@@ -4,7 +4,7 @@
 // with today's edition bonus and Arcade stars. Reads from GitHub: tonight.json, the model's
 // score range for every player playing tonight (refreshed every 30 min before tip-off).
 // Then picks the 5 cards (<= 16 stars) with the best chance of reaching your step's target,
-// corrects that chance with the calibration fitted on past nights, and says PLAY or WAIT.
+// and shows that chance, corrected with the calibration fitted on past nights.
 //
 // Uses the same Keychain entries as your NBA2 script: sorare_email, sorare_password,
 // sorare_api_key (and caches the session token in sorare_jwt).
@@ -281,15 +281,11 @@ if (FORCE_STEP) {
   boardLine = "Couldn't read your board: showing step 1";
 }
 
-let result = null, chance = null, threshold = null, verdict = "";
+let result = null, chance = null;
 const { pool, notes } = tonight.ok ? buildPool(cards, tonight) : { pool: [], notes: [] };
 if (tonight.ok) {
   result = bestLineup(pool, target);
-  if (result) {
-    chance = correctedChance(result.p, target, tonight.calibration);
-    threshold = tonight.thresholds[String(target)] ?? 0.5;
-    verdict = chance >= threshold ? "PLAY" : "WAIT";
-  }
+  if (result) chance = correctedChance(result.p, target, tonight.calibration);
 }
 
 // ---------- Output ----------
@@ -297,9 +293,9 @@ const pct = (x) => `${Math.round(x * 100)}%`;
 const team = result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 lines.push(boardLine);
 if (result) {
-  lines.push(`${verdict}: chance ${pct(chance)} (play from ${pct(threshold)})`);
+  lines.push(`Chance of clearing ${target}: ${pct(chance)}`);
   for (const p of team) {
-    lines.push(`${p.name} (${p.team} v ${p.opp}) ${p.stars}★ ${p.edition} · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
+    lines.push(`${p.name} ${p.stars}★ (${p.team} v ${p.opp}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
   }
   lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16 · expected ${Math.round(result.mean)}`);
 } else if (tonight.ok) {
@@ -318,23 +314,34 @@ if (config.runsInApp) {
   const head = new UITableRow();
   head.isHeader = true;
   head.height = 70;
-  const hc = head.addText(result ? `${verdict} · ${pct(chance)}` : "No lineup", boardLine);
+  const hc = head.addText(result ? `Chance of clearing: ${pct(chance)}` : "No lineup", boardLine);
   hc.titleFont = Font.boldSystemFont(22);
-  hc.titleColor = verdict === "PLAY" ? Color.green() : verdict === "WAIT" ? Color.orange() : Color.gray();
   table.addRow(head);
   if (result) {
     const sub = new UITableRow();
-    sub.addText(`Play from ${pct(threshold)} · target ${target} · expected total ${Math.round(result.mean)}`).titleColor = Color.gray();
+    sub.addText(`Target ${target} · expected total ${Math.round(result.mean)}`).titleColor = Color.gray();
     table.addRow(sub);
     for (const p of team) {
       const row = new UITableRow();
       row.height = 60;
+      // left: player, stars and range; right: his team (bright) and the opponent (dimmed)
       const c = row.addText(
         `${p.name}  ${p.stars}★`,
-        `${p.team} v ${p.opp} · ${p.edition} · range ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)} · mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`
+        `range ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)} · mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`
       );
+      c.widthWeight = 70;
       c.titleFont = Font.semiboldSystemFont(16);
       c.subtitleColor = Color.gray();
+      const own = row.addText(p.team);
+      own.widthWeight = 15;
+      own.rightAligned();
+      own.titleFont = Font.boldSystemFont(16);
+      own.titleColor = Color.dynamic(Color.black(), Color.white());
+      const opp = row.addText(`v ${p.opp}`);
+      opp.widthWeight = 15;
+      opp.rightAligned();
+      opp.titleFont = Font.systemFont(14);
+      opp.titleColor = Color.gray();
       table.addRow(row);
     }
   }
