@@ -1,0 +1,9 @@
+nba_api>=1.10
+pandas>=2.1
+pyarrow
+pdfplumber
+requests
+lightgbm
+scikit-learn
+bcrypt
+keyring
