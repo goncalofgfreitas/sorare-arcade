@@ -115,6 +115,14 @@ async function fetchCardsWith(query) {
   return cards;
 }
 
+// The Arcade board's own artwork (phone version); separate so a failure never blocks the board
+async function fetchBackground() {
+  try {
+    const b = (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { backgroundUrl(variant: MOBILE) } } }`)).currentUser.setBoard;
+    return b?.backgroundUrl || null;
+  } catch (e) { return null; }
+}
+
 async function fetchBoard() {
   try {
     const b = (await gql(BOARD_QUERY)).currentUser.setBoard;
@@ -327,8 +335,8 @@ HEADERS = {
 };
 
 const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const [cards, board, tonight, liveInj, liveProj] = await Promise.all(
-  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0)]);
+const [cards, board, tonight, liveInj, liveProj, background] = await Promise.all(
+  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground()]);
 
 const lines = [];
 const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -411,6 +419,7 @@ if (config.runsInApp) {
 <style>
   body { margin:0; padding:14px 10px 30px; font-family:-apple-system,system-ui; color:#fff;
          background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
+  ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat fixed, #2a1650; }` : ""}
   .chance { font-size:30px; font-weight:800; text-align:center; margin-top:4px; }
   .board { font-size:14px; color:#cbbff0; text-align:center; margin:4px 0 10px; }
   .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:6px 0 16px; }
