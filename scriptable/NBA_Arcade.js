@@ -419,7 +419,7 @@ if (config.runsInApp) {
 <style>
   body { margin:0; padding:14px 10px 30px; font-family:-apple-system,system-ui; color:#fff;
          background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
-  ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat fixed, #2a1650; }` : ""}
+  ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat, #2a1650; text-shadow:0 1px 4px rgba(0,0,0,.7); }` : ""}
   .chance { font-size:30px; font-weight:800; text-align:center; margin-top:4px; }
   .board { font-size:14px; color:#cbbff0; text-align:center; margin:4px 0 10px; }
   .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:6px 0 16px; }
