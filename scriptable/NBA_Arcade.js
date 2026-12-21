@@ -292,13 +292,16 @@ if (tonight.ok) {
 const pct = (x) => `${Math.round(x * 100)}%`;
 const team = result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 lines.push(boardLine);
+const expected = result ? Math.round(result.mean) : null;
+const sign = result ? (expected > target ? ">" : expected < target ? "<" : "=") : "";
 if (result) {
   lines.push(`Chance of clearing ${target}: ${pct(chance)}`);
+  lines.push(`Expected ${expected} ${sign} Target ${target}`);
   for (const p of team) {
     const game = p.home !== 0 ? `${p.team} v ${p.opp}` : `${p.opp} v ${p.team}`;  // home team first
     lines.push(`${p.name} ${p.stars}★ (${game}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
   }
-  lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16 · expected ${Math.round(result.mean)}`);
+  lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16`);
 } else if (tonight.ok) {
   lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
 }
@@ -319,9 +322,24 @@ if (config.runsInApp) {
   hc.titleFont = Font.boldSystemFont(22);
   table.addRow(head);
   if (result) {
-    const sub = new UITableRow();
-    sub.addText(`Target ${target} · expected total ${Math.round(result.mean)}`).titleColor = Color.gray();
-    table.addRow(sub);
+    // expected total vs target, large: the numbers the decision rests on
+    const cmp = new UITableRow();
+    cmp.height = 64;
+    const e = cmp.addText(String(expected), "expected");
+    e.widthWeight = 40;
+    e.centerAligned();
+    e.titleFont = Font.boldSystemFont(30);
+    e.subtitleColor = Color.gray();
+    const sg = cmp.addText(sign);
+    sg.widthWeight = 20;
+    sg.centerAligned();
+    sg.titleFont = Font.boldSystemFont(30);
+    const tg = cmp.addText(String(target), "target");
+    tg.widthWeight = 40;
+    tg.centerAligned();
+    tg.titleFont = Font.boldSystemFont(30);
+    tg.subtitleColor = Color.gray();
+    table.addRow(cmp);
     for (const p of team) {
       const row = new UITableRow();
       row.height = 60;
@@ -330,23 +348,28 @@ if (config.runsInApp) {
         `${p.name}  ${p.stars}★`,
         `range ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)} · mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`
       );
-      c.widthWeight = 70;
+      c.widthWeight = 60;
       c.titleFont = Font.semiboldSystemFont(16);
       c.subtitleColor = Color.gray();
-      // home team first, away second; the player's own team bright, the other dimmed
+      // home team first, away second, in fixed slots; the player's own team bright, the other dimmed
       const isHome = p.home !== 0;  // older files without "home": keep his team first
       const [first, second] = isHome ? [p.team, p.opp] : [p.opp, p.team];
       const styleTeam = (cell, isOwn) => {
-        cell.titleFont = isOwn ? Font.boldSystemFont(16) : Font.systemFont(14);
+        cell.titleFont = isOwn ? Font.boldSystemFont(16) : Font.systemFont(16);
         cell.titleColor = isOwn ? Color.dynamic(Color.black(), Color.white()) : Color.gray();
       };
       const c1 = row.addText(first);
-      c1.widthWeight = 15;
+      c1.widthWeight = 16;
       c1.rightAligned();
       styleTeam(c1, isHome);
-      const c2 = row.addText(`v ${second}`);
-      c2.widthWeight = 15;
-      c2.rightAligned();
+      const v = row.addText("v");
+      v.widthWeight = 8;
+      v.centerAligned();
+      v.titleFont = Font.systemFont(14);
+      v.titleColor = Color.gray();
+      const c2 = row.addText(second);
+      c2.widthWeight = 16;
+      c2.leftAligned();
       styleTeam(c2, !isHome);
       table.addRow(row);
     }
