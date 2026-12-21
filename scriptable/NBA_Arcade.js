@@ -21,6 +21,8 @@ const USABLE = ["None", "Available", "Probable"];  // NBA report statuses that c
 const MANUAL_OUT = [];         // names to leave out by hand, e.g. ["Jayson Tatum"]
 const FORCE_STEP = null;       // e.g. 5 to look at step 5 whatever your board says
 const STALE_AFTER_MIN = 90;    // warn if tonight.json is older than this
+const MIN_DAILY_PICKER = 7;     // daily pick: projection must beat the last-10 average by more than this
+const MIN_PROJECTED = 20;       // ... and the projection must be above this
 const INJURY_URL = "https://raw.githubusercontent.com/goncalofgfreitas/nba-injuries/main/injuries.json";
 
 // ---------- Auth (same as NBA2) ----------
@@ -83,6 +85,7 @@ query MyNBACards($after: String) {
             displayName
             activeInjuries { status }
             gameplayTierStars(gameMode: SET)
+            averageScore(type: LAST_TEN_PLAYED_SO5_AVERAGE_SCORE)
           }
           skinEdition { bonus variantName }
           PICTURE
@@ -119,7 +122,13 @@ async function fetchCardsWith(query) {
 async function fetchBackground() {
   try {
     const b = (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { backgroundUrl(variant: MOBILE) } } }`)).currentUser.setBoard;
-    return b?.backgroundUrl || null;
+    if (!b?.backgroundUrl) return null;
+    const req = new Request(b.backgroundUrl);
+    req.timeoutInterval = 10;
+    const data = await req.load();
+    const ok = req.response?.statusCode === 200 && /^image\//.test(req.response?.mimeType || req.response?.headers?.["Content-Type"] || "");
+    if (!ok) { console.log(`Background not available (HTTP ${req.response?.statusCode}): ${b.backgroundUrl}`); return null; }
+    return `data:${req.response.mimeType || "image/jpeg"};base64,${data.toBase64String()}`;
   } catch (e) { return null; }
 }
 
@@ -317,7 +326,7 @@ function buildPool(cards, tonight, liveInj, liveProj) {
     const proj = liveProj?.get(a.slug);
     if (proj != null && t.model_mean != null) shift = w * t.model_mean + (1 - w) * proj - t.mean;
     const row = { ...t, injury, mean: t.mean + shift, q10: t.q10 + shift, q25: t.q25 + shift, q50: t.q50 + shift,
-      q75: t.q75 + shift, q90: t.q90 + shift, name: a.displayName, picture: c.pictureUrl || null, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
+      q75: t.q75 + shift, q90: t.q90 + shift, name: a.displayName, picture: c.pictureUrl || null, avg10: a.averageScore ?? null, proj: proj ?? null, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
     const cur = best.get(a.slug);
     if (!cur || bonus > cur.bonus) best.set(a.slug, row);
   }
@@ -370,6 +379,20 @@ if (tonight.ok) {
   if (result) chance = correctedChance(result.p, target, tonight.calibration);
 }
 
+// ---------- Daily pick (rules from the NBA2 script) ----------
+// edge = Sorare projection - last-10 average. Meets the criteria if edge > MIN_DAILY_PICKER and
+// projection > MIN_PROJECTED; best = largest (edge - 7) x (projection - 20). If nobody meets both,
+// the player who misses them by the least (then the highest projection).
+const pickPool = pool.filter((r) => r.proj != null && r.avg10 != null).map((r) => ({
+  ...r,
+  edge: r.proj - r.avg10,
+  meets: r.proj - r.avg10 > MIN_DAILY_PICKER && r.proj > MIN_PROJECTED,
+  pickScore: (r.proj - r.avg10 - MIN_DAILY_PICKER) * (r.proj - MIN_PROJECTED),
+  shortfall: Math.max(0, MIN_DAILY_PICKER - (r.proj - r.avg10)) + Math.max(0, MIN_PROJECTED - r.proj),
+}));
+let picker = pickPool.filter((r) => r.meets).sort((a, b) => b.pickScore - a.pickScore)[0];
+if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || b.proj - a.proj)[0] || null;
+
 // ---------- Output ----------
 const pct = (x) => `${Math.round(x * 100)}%`;
 const team = result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
@@ -387,6 +410,7 @@ if (result) {
 } else if (tonight.ok) {
   lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
 }
+if (picker) lines.push(`Daily pick${picker.meets ? "" : " (best available, below criteria)"}: ${picker.name} · proj ${picker.proj.toFixed(1)} · L10 ${picker.avg10.toFixed(1)} · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}`);
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
   ? `${tonight.games} games · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
@@ -442,7 +466,21 @@ if (config.runsInApp) {
   .inj { font-size:11px; color:#ffb84a; margin-top:2px; }
   .warn { color:#ffb84a; text-align:center; font-size:13px; margin:6px 0; }
   .foot { color:#9d92bd; font-size:11px; text-align:center; margin-top:10px; }
+  .pages { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; margin:0 -10px; scrollbar-width:none; }
+  .pages::-webkit-scrollbar { display:none; }
+  .page { flex:0 0 100%; scroll-snap-align:start; padding:0 10px; box-sizing:border-box; }
+  .dots { position:fixed; bottom:10px; left:0; right:0; text-align:center; font-size:9px; letter-spacing:6px; color:#9d92bd; }
+  .dots b { color:#fff; }
+  .pick { width:56%; max-width:220px; margin:10px auto 0; }
+  .pick .noimg { font-size:18px; }
+  .pstats { display:flex; justify-content:center; gap:22px; margin-top:12px; }
+  .pstats .n { font-size:30px; font-weight:800; line-height:1; text-align:center; }
+  .pstats .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
+  .edge { color:#7CFC9A; } .edge.neg { color:#ff8a8a; }
+  .pname { text-align:center; font-size:18px; font-weight:800; margin-top:10px; }
+  .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body>
+<div class="pages" id="pages"><div class="page">
   <div class="chance">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
   <div class="board">${esc(boardLine)}</div>
   ${result ? `<div class="cmp">
@@ -452,6 +490,33 @@ if (config.runsInApp) {
   ${rows.map((r) => `<div class="row">${r.map(card).join("")}</div>`).join("")}
   ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
   <div class="foot">mid = middle score, range = 10%–90% (edition bonus included)<br>${esc(info)}</div>
+</div><div class="page">
+  <div class="chance">Daily pick</div>
+  <div class="board">Sorare projection vs last-10 average</div>
+  ${picker ? (() => {
+    const isHome = picker.home !== 0;
+    const [first, second] = isHome ? [picker.team, picker.opp] : [picker.opp, picker.team];
+    const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
+    return `<div class="pick">${picker.picture ? `<img src="${esc(picker.picture)}" alt="" style="width:100%;border-radius:10px;display:block">`
+        : `<div class="noimg">${esc(picker.name)}</div>`}</div>
+      <div class="pname">${esc(picker.name)}</div>
+      <div class="teams" style="text-align:center;font-size:15px;margin-top:3px">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
+      <div class="pstats">
+        <div><div class="n">${picker.proj.toFixed(1)}</div><div class="l">projection</div></div>
+        <div><div class="n">${picker.avg10.toFixed(1)}</div><div class="l">last-10 avg</div></div>
+        <div><div class="n edge${picker.edge < 0 ? " neg" : ""}">${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}</div><div class="l">edge</div></div>
+      </div>
+      <div class="crit">${picker.meets ? `Meets both criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
+        : `Best available: below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`}</div>
+      ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
+  })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
+</div></div>
+<div class="dots" id="dots"><b>●</b> ●</div>
+<script>
+  const pg = document.getElementById("pages"), dots = document.getElementById("dots");
+  pg.addEventListener("scroll", () => { const i = Math.round(pg.scrollLeft / pg.clientWidth);
+    dots.innerHTML = i ? "● <b>●</b>" : "<b>●</b> ●"; });
+</script>
 </body></html>`;
   const wv = new WebView();
   await wv.loadHTML(html);
