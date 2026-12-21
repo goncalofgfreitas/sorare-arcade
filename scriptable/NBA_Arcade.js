@@ -138,8 +138,22 @@ async function fetchInjuries(todayET) {
     if (!d?.ok || d.date_et !== todayET || !d.players) return null;
     const map = new Map();
     for (const [name, st] of Object.entries(d.players)) map.set(normName(name), STATUS_CASE[String(st).toUpperCase()] || String(st));
+    map.reportTime = reportTimeLisbon(d.report_url);
     return map;
   } catch (e) { return null; }
+}
+
+// The report's own time (in its file name, New York time) shown in Lisbon time, e.g. "17:30"
+function reportTimeLisbon(url) {
+  const m = /Injury-Report_(\d{4})-(\d{2})-(\d{2})_(\d{2})_?(\d{2})?(AM|PM)/.exec(url || "");
+  if (!m) return null;
+  let h = Number(m[4]) % 12 + (m[6] === "PM" ? 12 : 0);
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], h, Number(m[5] || 0));
+  // New York's offset from UTC at that moment (handles summer time)
+  const ny = new Date(new Date(wall).toLocaleString("en-US", { timeZone: "America/New_York" }));
+  const utc = new Date(new Date(wall).toLocaleString("en-US", { timeZone: "UTC" }));
+  const instant = new Date(wall + (utc - ny));
+  return new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Lisbon", hour: "2-digit", minute: "2-digit" }).format(instant);
 }
 
 const CHAR_MAP = { "ø": "o", "đ": "d", "ł": "l", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i" };
@@ -362,7 +376,7 @@ if (result) {
 }
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
-  ? `${tonight.games} games · ${pool.length} of your players · injuries: ${liveInj ? "live NBA report" : tonight.injuries + " (live report not available)"} · Sorare projections: ${liveProj ? `live (${liveProj.size})` : "from tonight.json"} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
+  ? `${tonight.games} games · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
   : "";
 console.log(lines.join("\n") + "\n" + info);
 if (notes.length) console.log("Left out: " + notes.join("; "));
