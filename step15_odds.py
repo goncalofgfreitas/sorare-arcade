@@ -1,9 +1,13 @@
-"""Step 15: betting lines (point spread and over/under) for every game, from ESPN's free feed.
+"""Step 15 (not in the daily run): betting lines (point spread and over/under) for every game, from ESPN's free feed.
 
 Past games: the lines kept on each game's ESPN summary page ("pickcenter", consensus line first).
 Today's games: the current line on ESPN's scoreboard (DraftKings), refreshed on every run.
 First run downloads every season since 2022-23 (a few thousand pages, ~15 minutes); later runs
 only fetch new dates plus the last 3 days and today.
+
+Tested Dec 2026: adding the spread, total and implied team points to the models did not lower
+the error (score MAE 7.767 -> 7.771 this season), since Sorare's projection already reflects them.
+Kept for a re-test later.
 
 Output: data/raw/odds.parquet  (one row per game: date_et, home, away, home_spread, total, provider)
 home_spread is from the home team's side: -6 = home team favoured by 6.

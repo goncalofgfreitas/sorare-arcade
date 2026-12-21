@@ -11,7 +11,6 @@ today = datetime.date.today()
 week_ago = (today - datetime.timedelta(days=7)).isoformat()
 STEPS = [
     ["cloud_nba.py"],
-    ["step15_odds.py"],
     ["step4_injury_reports.py", week_ago],
     ["step6_build_dataset.py"],
     ["step7_sorare_scores.py", week_ago],
