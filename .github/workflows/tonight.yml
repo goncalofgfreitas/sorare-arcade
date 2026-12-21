@@ -1,10 +1,14 @@
 name: Tonight's ranges
 # Every 30 minutes before and during the evening: latest injury report + Sorare projections
 # -> tonight.json on the data branch, which the phone reads.
+# Plus every 5 minutes in the hour before the first tip-off (Arcade locks then);
+# those extra runs check the tip-off time first and stop straight away outside that hour.
 on:
   schedule:
     - cron: "*/30 14-23 * * *"
     - cron: "0,30 0-2 * * *"
+    - cron: "5,10,15,20,25,35,40,45,50,55 15-23 * * *"
+    - cron: "5,10,15,20,25,35,40,45,50,55 0-2 * * *"
   workflow_dispatch:
 concurrency:
   group: data-branch
@@ -24,13 +28,42 @@ jobs:
         with:
           ref: data
           path: work
+      - name: Only in the hour before the first tip-off (5-minute runs)
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          CRON: ${{ github.event.schedule }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from datetime import datetime, timedelta, timezone
+          from zoneinfo import ZoneInfo
+          NY = ZoneInfo("America/New_York")
+          run = True
+          if os.environ["EVENT"] == "schedule" and os.environ["CRON"].startswith("5,10"):
+              run = False
+              try:
+                  d = json.load(open("work/tonight.json", encoding="utf-8"))
+                  # tip_et is New York clock time (the trailing Z is not UTC)
+                  tips = [datetime.fromisoformat(p["tip_et"][:19]).replace(tzinfo=NY) for p in d.get("players", []) if p.get("tip_et")]
+                  if tips:
+                      now, first = datetime.now(timezone.utc), min(tips)
+                      run = first - timedelta(minutes=65) <= now <= first + timedelta(minutes=5)
+              except Exception as e:  # no tonight.json yet: skip, the 30-minute runs will make it
+                  print(f"note={e}")
+          print(f"run={'true' if run else 'false'}")
+          PY
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+        if: steps.gate.outputs.run == 'true'
       - run: python tonight_json.py
+        if: steps.gate.outputs.run == 'true'
       - name: Publish tonight.json
+        if: steps.gate.outputs.run == 'true'
         working-directory: work
         run: |
           git config user.name "github-actions[bot]"
