@@ -442,7 +442,7 @@ if (config.runsInApp) {
   const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <style>
   html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
-  :root { --cw: min(31vw, 124px, calc((100vh - 350px) * 0.31)); }  /* card width that fits one screen */
+  :root { --cw: min(31vw, 124px, calc((100vh - 368px) * 0.31)); }  /* card width that fits one screen */
   body { margin:0; padding:10px 8px 24px; box-sizing:border-box; font-family:-apple-system,system-ui; color:#fff;
          background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
   ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat, #2a1650; text-shadow:0 1px 4px rgba(0,0,0,.7); }` : ""}
