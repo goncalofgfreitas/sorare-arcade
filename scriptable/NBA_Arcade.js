@@ -439,39 +439,41 @@ if (config.runsInApp) {
   };
   // Sorare-like layout: two on top, three below
   const rows = team.length ? [team.slice(0, 2), team.slice(2)] : [];
-  const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+  const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <style>
-  body { margin:0; padding:14px 10px 30px; font-family:-apple-system,system-ui; color:#fff;
+  html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
+  :root { --cw: min(31vw, 124px, calc((100vh - 350px) * 0.31)); }  /* card width that fits one screen */
+  body { margin:0; padding:10px 8px 24px; box-sizing:border-box; font-family:-apple-system,system-ui; color:#fff;
          background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
   ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat, #2a1650; text-shadow:0 1px 4px rgba(0,0,0,.7); }` : ""}
-  .chance { font-size:30px; font-weight:800; text-align:center; margin-top:4px; }
-  .board { font-size:14px; color:#cbbff0; text-align:center; margin:4px 0 10px; }
-  .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:6px 0 16px; }
-  .cmp .n { font-size:44px; font-weight:800; line-height:1; text-align:center; }
+  .chance { font-size:26px; font-weight:800; text-align:center; margin-top:2px; }
+  .board { font-size:13px; color:#cbbff0; text-align:center; margin:2px 0 6px; }
+  .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:2px 0 8px; }
+  .cmp .n { font-size:38px; font-weight:800; line-height:1; text-align:center; }
   .cmp .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
   .cmp .s { font-size:38px; font-weight:800; color:${result && expected > target ? "#7CFC9A" : "#ff8a8a"}; }
-  .row { display:flex; justify-content:center; gap:8px; margin-bottom:12px; }
-  .card { width:31%; max-width:124px; display:flex; flex-direction:column; align-items:center; }
+  .row { display:flex; justify-content:center; gap:8px; margin-bottom:8px; }
+  .card { width:var(--cw); display:flex; flex-direction:column; align-items:center; }
   .card img { width:100%; border-radius:8px; display:block; }
   .noimg { width:100%; aspect-ratio:0.62; border-radius:8px; background:#3a2a5e; display:flex; align-items:center;
            justify-content:center; text-align:center; font-weight:700; padding:6px; box-sizing:border-box; }
-  .badge { width:100%; margin-top:5px; background:rgba(20,12,40,.85); border-radius:10px; padding:5px 4px 6px;
+  .badge { width:100%; margin-top:5px; background:rgba(20,12,40,.85); border-radius:10px; padding:3px 3px 4px;
            box-sizing:border-box; text-align:center; }
   .top { display:flex; justify-content:center; gap:6px; font-size:13px; font-weight:700; }
   .stars { color:#ffd54a; } .bonus { color:#ffb84a; }
   .teams { font-size:13px; margin-top:2px; } .own { font-weight:800; color:#fff; } .opp { color:#8f86a8; }
   .v { color:#8f86a8; margin:0 5px; font-size:11px; }
-  .mid { font-size:24px; font-weight:800; margin-top:2px; line-height:1.1; }
+  .mid { font-size:20px; font-weight:800; margin-top:1px; line-height:1.1; }
   .range { font-size:12px; color:#cbbff0; }
   .inj { font-size:11px; color:#ffb84a; margin-top:2px; }
   .warn { color:#ffb84a; text-align:center; font-size:13px; margin:6px 0; }
-  .foot { color:#9d92bd; font-size:11px; text-align:center; margin-top:10px; }
+  .foot { color:#9d92bd; font-size:10px; text-align:center; margin-top:4px; }
   .pages { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; margin:0 -10px; scrollbar-width:none; }
   .pages::-webkit-scrollbar { display:none; }
   .page { flex:0 0 100%; scroll-snap-align:start; padding:0 10px; box-sizing:border-box; }
   .dots { position:fixed; bottom:10px; left:0; right:0; text-align:center; font-size:9px; letter-spacing:6px; color:#9d92bd; }
   .dots b { color:#fff; }
-  .pick { width:56%; max-width:220px; margin:10px auto 0; }
+  .pick { width:min(56vw, 220px, calc((100vh - 330px) * 0.62)); margin:10px auto 0; }
   .pick .noimg { font-size:18px; }
   .pstats { display:flex; justify-content:center; gap:22px; margin-top:12px; }
   .pstats .n { font-size:30px; font-weight:800; line-height:1; text-align:center; }
