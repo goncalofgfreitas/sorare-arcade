@@ -21,6 +21,7 @@ const USABLE = ["None", "Available", "Probable"];  // NBA report statuses that c
 const MANUAL_OUT = [];         // names to leave out by hand, e.g. ["Jayson Tatum"]
 const FORCE_STEP = null;       // e.g. 5 to look at step 5 whatever your board says
 const STALE_AFTER_MIN = 90;    // warn if tonight.json is older than this
+const INJURY_URL = "https://raw.githubusercontent.com/goncalofgfreitas/nba-injuries/main/injuries.json";
 
 // ---------- Auth (same as NBA2) ----------
 async function getBcrypt() {
@@ -126,6 +127,50 @@ async function fetchTonight() {
 }
 
 // ---------- Simulation and optimiser (same method as lineup.py) ----------
+// ---------- Live data: NBA injury report and Sorare's projected scores ----------
+// Your nba-injuries feed (updated every 15 min) -> {normalised name: status}
+const STATUS_CASE = { OUT: "Out", DOUBTFUL: "Doubtful", QUESTIONABLE: "Questionable", PROBABLE: "Probable", AVAILABLE: "Available" };
+async function fetchInjuries(todayET) {
+  try {
+    const req = new Request(`${INJURY_URL}?t=${Date.now()}`);
+    req.timeoutInterval = 10;
+    const d = await req.loadJSON();
+    if (!d?.ok || d.date_et !== todayET || !d.players) return null;
+    const map = new Map();
+    for (const [name, st] of Object.entries(d.players)) map.set(normName(name), STATUS_CASE[String(st).toUpperCase()] || String(st));
+    return map;
+  } catch (e) { return null; }
+}
+
+const CHAR_MAP = { "ø": "o", "đ": "d", "ł": "l", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i" };
+function normName(name) {
+  let s = String(name || "").toLowerCase().replace(/[øđłßæœı]/g, (c) => CHAR_MAP[c]);
+  s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[.'’`]/g, "").replace(/-/g, " ");
+  const parts = s.split(/\s+/).filter(Boolean);
+  while (parts.length > 1 && ["jr", "sr", "ii", "iii", "iv", "v"].includes(parts[parts.length - 1])) parts.pop();
+  return parts.join(" ");
+}
+
+// Sorare's current projected score for tonight's games -> {player slug: projection}
+const GAMES_QUERY = `query G($from: ISO8601DateTime!, $to: ISO8601DateTime!) {
+  competitionGames(sport: NBA, fromDate: $from, toDate: $to) { games { id } } }`;
+const PROJ_QUERY = `query P($id: ID!) { anyGame(id: $id) { ... on GameOfBasketball {
+  playerGameScores { ... on BasketballPlayerGameScore { projectedScore basketballPlayer { slug } } } } } }`;
+async function fetchProjections(todayET) {
+  try {
+    const from = new Date(`${todayET}T12:00:00Z`);
+    const to = new Date(from.getTime() + 86400000);
+    const d = await gql(GAMES_QUERY, { from: from.toISOString(), to: to.toISOString() });
+    const ids = d.competitionGames.flatMap((cg) => cg.games.map((g) => g.id));
+    const parts = await Promise.all(ids.map((id) => gql(PROJ_QUERY, { id }).catch(() => null)));
+    const map = new Map();
+    for (const g of parts) for (const x of g?.anyGame?.playerGameScores || [])
+      if (x?.basketballPlayer?.slug && x.projectedScore) map.set(x.basketballPlayer.slug, x.projectedScore);
+    return map.size ? map : null;
+  } catch (e) { return null; }
+}
+
+// ---------- Simulation and optimiser ----------
 const QS = [0.1, 0.25, 0.5, 0.75, 0.9];
 
 // One player's simulated scores (edition bonus applied), from his 10/25/50/75/90% values.
@@ -223,7 +268,8 @@ function correctedChance(p, target, cal) {
 }
 
 // ---------- Build tonight's pool from your cards ----------
-function buildPool(cards, tonight) {
+function buildPool(cards, tonight, liveInj, liveProj) {
+  const w = tonight.blend_w ?? 0.6;
   const bySlug = new Map(tonight.players.map((p) => [p.player_slug, p]));
   const best = new Map();
   const notes = [];
@@ -235,9 +281,16 @@ function buildPool(cards, tonight) {
     if (!t) continue;  // not playing tonight (or not in the model yet)
     if (MANUAL_OUT.includes(a.displayName)) continue;
     const sorareFlag = (a.activeInjuries || []).length > 0;
-    if (!USABLE.includes(t.injury)) { notes.push(`${a.displayName}: ${t.injury}`); continue; }
-    if (t.injury === "None" && sorareFlag) { notes.push(`${a.displayName}: Sorare injury flag`); continue; }
-    const row = { ...t, name: a.displayName, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
+    // live report decides when it has today's; otherwise the status inside tonight.json
+    const injury = liveInj ? (liveInj.get(normName(a.displayName)) || "None") : t.injury;
+    if (!USABLE.includes(injury)) { notes.push(`${a.displayName}: ${injury}`); continue; }
+    if (injury === "None" && sorareFlag) { notes.push(`${a.displayName}: Sorare injury flag`); continue; }
+    // re-mix our model with Sorare's live projection, shifting the whole range by the change
+    let shift = 0;
+    const proj = liveProj?.get(a.slug);
+    if (proj != null && t.model_mean != null) shift = w * t.model_mean + (1 - w) * proj - t.mean;
+    const row = { ...t, injury, mean: t.mean + shift, q10: t.q10 + shift, q25: t.q25 + shift, q50: t.q50 + shift,
+      q75: t.q75 + shift, q90: t.q90 + shift, name: a.displayName, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
     const cur = best.get(a.slug);
     if (!cur || bonus > cur.bonus) best.set(a.slug, row);
   }
@@ -254,7 +307,9 @@ HEADERS = {
   "JWT-AUD": AUD,
 };
 
-const [cards, board, tonight] = await Promise.all([fetchCards(), fetchBoard(), fetchTonight()]);
+const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+const [cards, board, tonight, liveInj, liveProj] = await Promise.all(
+  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0)]);
 
 const lines = [];
 const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -282,7 +337,7 @@ if (FORCE_STEP) {
 }
 
 let result = null, chance = null;
-const { pool, notes } = tonight.ok ? buildPool(cards, tonight) : { pool: [], notes: [] };
+const { pool, notes } = tonight.ok ? buildPool(cards, tonight, liveInj, liveProj) : { pool: [], notes: [] };
 if (tonight.ok) {
   result = bestLineup(pool, target);
   if (result) chance = correctedChance(result.p, target, tonight.calibration);
@@ -307,7 +362,7 @@ if (result) {
 }
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
-  ? `${tonight.games} games · ${pool.length} of your players · injuries: ${tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
+  ? `${tonight.games} games · ${pool.length} of your players · injuries: ${liveInj ? "live NBA report" : tonight.injuries + " (live report not available)"} · Sorare projections: ${liveProj ? `live (${liveProj.size})` : "from tonight.json"} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
   : "";
 console.log(lines.join("\n") + "\n" + info);
 if (notes.length) console.log("Left out: " + notes.join("; "));

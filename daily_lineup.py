@@ -155,7 +155,9 @@ def tonight_ranges(date):
     mp = pd.read_parquet(PROCESSED / "player_map.parquet")[["player_slug", "PLAYER_ID"]]
     df = df.merge(mp, on="PLAYER_ID", how="left")
     df["SORARE_PROJ"] = df["player_slug"].map(proj)
-    return blend_with_sorare(predict(df)), inj_note, proj
+    df = predict(df)
+    df["MODEL_MEAN"] = df["PRED"]  # our model alone, before mixing in Sorare's projection
+    return blend_with_sorare(df), inj_note, proj
 
 
 def main():

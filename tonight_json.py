@@ -15,7 +15,7 @@ import pandas as pd
 
 from config import MODELS, WORK
 from daily_lineup import tonight_ranges
-from lineup import ARCADE_TARGETS, QCOLS
+from lineup import ARCADE_TARGETS, BLEND_W, QCOLS
 
 
 def main():
@@ -30,13 +30,14 @@ def main():
         out.update({"ok": False, "note": str(e), "players": []})
     else:
         df = df.dropna(subset=["player_slug"])
-        cols = ["player_slug", "NAME", "TEAM", "OPP", "HOME", "TIP_ET", "INJ_STATUS", "P_PLAYS", "EXP_MIN", "PRED"] + QCOLS
+        cols = ["player_slug", "NAME", "TEAM", "OPP", "HOME", "TIP_ET", "INJ_STATUS", "P_PLAYS", "EXP_MIN", "PRED", "MODEL_MEAN"] + QCOLS
         players = df[cols].rename(columns={"NAME": "name", "TEAM": "team", "OPP": "opp", "HOME": "home", "TIP_ET": "tip_et",
                                            "INJ_STATUS": "injury", "P_PLAYS": "p_plays", "EXP_MIN": "exp_min",
-                                           "PRED": "mean", "Q10": "q10", "Q25": "q25", "Q50": "q50",
+                                           "PRED": "mean", "MODEL_MEAN": "model_mean", "Q10": "q10", "Q25": "q25", "Q50": "q50",
                                            "Q75": "q75", "Q90": "q90"})
         players["home"] = players["home"].astype(int)  # 1 = the player's team plays at home
-        players = players.round({c: 2 for c in ["p_plays", "exp_min", "mean", "q10", "q25", "q50", "q75", "q90"]})
+        players = players.round({c: 2 for c in ["p_plays", "exp_min", "mean", "model_mean", "q10", "q25", "q50", "q75", "q90"]})
+        out["blend_w"] = BLEND_W  # phone re-mixes model_mean with Sorare's live projection at this weight
         out.update({"ok": True, "games": int(df["GAME_ID"].nunique()), "injuries": inj_note,
                     "sorare_projections": len(proj), "players": players.to_dict("records")})
     (WORK / "tonight.json").write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
