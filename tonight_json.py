@@ -30,12 +30,17 @@ def main():
         out.update({"ok": False, "note": str(e), "players": []})
     else:
         df = df.dropna(subset=["player_slug"])
-        cols = ["player_slug", "NAME", "TEAM", "OPP", "HOME", "TIP_ET", "INJ_STATUS", "P_PLAYS", "EXP_MIN", "PRED"] + QCOLS
-        players = df[cols].rename(columns={"NAME": "name", "TEAM": "team", "OPP": "opp", "HOME": "home", "TIP_ET": "tip_et",
+        cols = ["player_slug", "PLAYER_ID", "NAME", "TEAM", "OPP", "HOME", "TIP_ET", "INJ_STATUS", "P_PLAYS", "EXP_MIN", "PRED"] + QCOLS
+        players = df[cols].rename(columns={"PLAYER_ID": "nba_id", "NAME": "name", "TEAM": "team", "OPP": "opp", "HOME": "home", "TIP_ET": "tip_et",
                                            "INJ_STATUS": "injury", "P_PLAYS": "p_plays", "EXP_MIN": "exp_min",
                                            "PRED": "mean", "Q10": "q10", "Q25": "q25", "Q50": "q50",
                                            "Q75": "q75", "Q90": "q90"})
         players["home"] = players["home"].astype(int)  # 1 = the player's team plays at home
+        players["nba_id"] = players["nba_id"].astype(int)  # matches personId in nba.com's lineups
+        # 'if he starts' / 'if he comes off the bench' ranges, for when lineups are out
+        if "S_Q50" in df:
+            for tag, key in (("S", "start"), ("B", "bench")):
+                players[key] = df[[f"{tag}_MEAN"] + [f"{tag}_{c}" for c in QCOLS]].round(2).values.tolist()
         players = players.round({c: 2 for c in ["p_plays", "exp_min", "mean", "q10", "q25", "q50", "q75", "q90"]})
         out.update({"ok": True, "games": int(df["GAME_ID"].nunique()), "injuries": inj_note,
                     "sorare_projections": len(proj), "players": players.to_dict("records")})

@@ -132,6 +132,32 @@ def predict(df):
     return df
 
 
+def predict_roles(df):
+    """'If he starts' (S_*) and 'if he comes off the bench' (B_*) ranges from the starter-aware
+    models, shifted by the same Sorare-projection correction as the usual range."""
+    meta_file = MODELS / "starter_meta.json"
+    if not meta_file.exists():
+        return df
+    meta = json.loads(meta_file.read_text())
+    plays = lgb.Booster(model_file=str(MODELS / "minutes_s_plays.txt"))
+    mins = lgb.Booster(model_file=str(MODELS / "minutes_s_if_plays.txt"))
+    mean = lgb.Booster(model_file=str(MODELS / "score_s_mean.txt"))
+    qm = {q: lgb.Booster(model_file=str(MODELS / f"score_s_q{int(q * 100)}.txt")) for q in meta["quantiles"]}
+    shift = df["PRED"] - df["PRED_MODEL"]  # what blending with Sorare's projection did to the usual range
+    for flag, tag in ((1, "S"), (0, "B")):
+        x = df.copy()
+        x["STARTER"] = flag
+        x["P_PLAYS"] = plays.predict(x[meta["min_features"]])
+        x["EXP_MIN_IF_PLAYS"] = mins.predict(x[meta["min_features"]])
+        x["EXP_MIN"] = x["P_PLAYS"] * x["EXP_MIN_IF_PLAYS"]
+        feats = meta["score_features"]
+        df[f"{tag}_MEAN"] = mean.predict(x[feats]) + shift
+        q = np.sort(np.column_stack([qm[a].predict(x[feats]) for a in meta["quantiles"]]), axis=1)
+        for i, c in enumerate(QCOLS):
+            df[f"{tag}_{c}"] = q[:, i] + shift
+    return df
+
+
 def tonight_ranges(date):
     """Every player playing on `date` with tonight's score range (edition bonus not applied),
     from the latest injury report and Sorare projections. Also used by the GitHub job."""
@@ -155,7 +181,10 @@ def tonight_ranges(date):
     mp = pd.read_parquet(PROCESSED / "player_map.parquet")[["player_slug", "PLAYER_ID"]]
     df = df.merge(mp, on="PLAYER_ID", how="left")
     df["SORARE_PROJ"] = df["player_slug"].map(proj)
-    return blend_with_sorare(predict(df)), inj_note, proj
+    df = predict(df)
+    df["PRED_MODEL"] = df["PRED"]
+    df = blend_with_sorare(df)
+    return predict_roles(df), inj_note, proj
 
 
 def main():
