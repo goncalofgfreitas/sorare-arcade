@@ -85,6 +85,7 @@ query MyNBACards($after: String) {
             gameplayTierStars(gameMode: SET)
           }
           skinEdition { bonus variantName }
+          PICTURE
         }
       }
       pageInfo { endCursor hasNextPage }
@@ -99,10 +100,14 @@ query { currentUser { setBoard(mode: CAREER, sport: NBA) {
 } } }`;
 
 async function fetchCards() {
+  try { return await fetchCardsWith(GALLERY_QUERY.replace("PICTURE", "pictureUrl")); }
+  catch (e) { return await fetchCardsWith(GALLERY_QUERY.replace("PICTURE", "")); }  // no pictures, still works
+}
+async function fetchCardsWith(query) {
   const cards = [];
   let cursor = null;
   while (true) {
-    const conn = (await gql(GALLERY_QUERY, { after: cursor })).currentUser.cards;
+    const conn = (await gql(query, { after: cursor })).currentUser.cards;
     cards.push(...conn.nodes);
     if (!conn.pageInfo.hasNextPage) break;
     cursor = conn.pageInfo.endCursor;
@@ -304,7 +309,7 @@ function buildPool(cards, tonight, liveInj, liveProj) {
     const proj = liveProj?.get(a.slug);
     if (proj != null && t.model_mean != null) shift = w * t.model_mean + (1 - w) * proj - t.mean;
     const row = { ...t, injury, mean: t.mean + shift, q10: t.q10 + shift, q25: t.q25 + shift, q50: t.q50 + shift,
-      q75: t.q75 + shift, q90: t.q90 + shift, name: a.displayName, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
+      q75: t.q75 + shift, q90: t.q90 + shift, name: a.displayName, picture: c.pictureUrl || null, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
     const cur = best.get(a.slug);
     if (!cur || bonus > cur.bonus) best.set(a.slug, row);
   }
@@ -382,78 +387,66 @@ console.log(lines.join("\n") + "\n" + info);
 if (notes.length) console.log("Left out: " + notes.join("; "));
 
 if (config.runsInApp) {
-  const table = new UITable();
-  table.showSeparators = true;
-  const head = new UITableRow();
-  head.isHeader = true;
-  head.height = 70;
-  const hc = head.addText(result ? `Chance of clearing: ${pct(chance)}` : "No lineup", boardLine);
-  hc.titleFont = Font.boldSystemFont(22);
-  table.addRow(head);
-  if (result) {
-    // expected total vs target, large: the numbers the decision rests on
-    const cmp = new UITableRow();
-    cmp.height = 64;
-    const e = cmp.addText(String(expected), "expected");
-    e.widthWeight = 40;
-    e.centerAligned();
-    e.titleFont = Font.boldSystemFont(30);
-    e.subtitleColor = Color.gray();
-    const sg = cmp.addText(sign);
-    sg.widthWeight = 20;
-    sg.centerAligned();
-    sg.titleFont = Font.boldSystemFont(30);
-    const tg = cmp.addText(String(target), "target");
-    tg.widthWeight = 40;
-    tg.centerAligned();
-    tg.titleFont = Font.boldSystemFont(30);
-    tg.subtitleColor = Color.gray();
-    table.addRow(cmp);
-    for (const p of team) {
-      const row = new UITableRow();
-      row.height = 60;
-      // left: player, stars and range; right: his team (bright) and the opponent (dimmed)
-      const c = row.addText(
-        `${p.name}  ${p.stars}★`,
-        `range ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)} · mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`
-      );
-      c.widthWeight = 60;
-      c.titleFont = Font.semiboldSystemFont(16);
-      c.subtitleColor = Color.gray();
-      // home team first, away second, in fixed slots; the player's own team bright, the other dimmed
-      const isHome = p.home !== 0;  // older files without "home": keep his team first
-      const [first, second] = isHome ? [p.team, p.opp] : [p.opp, p.team];
-      const styleTeam = (cell, isOwn) => {
-        cell.titleFont = isOwn ? Font.boldSystemFont(16) : Font.systemFont(16);
-        cell.titleColor = isOwn ? Color.dynamic(Color.black(), Color.white()) : Color.gray();
-      };
-      const c1 = row.addText(first);
-      c1.widthWeight = 16;
-      c1.rightAligned();
-      styleTeam(c1, isHome);
-      const v = row.addText("v");
-      v.widthWeight = 8;
-      v.centerAligned();
-      v.titleFont = Font.systemFont(14);
-      v.titleColor = Color.gray();
-      const c2 = row.addText(second);
-      c2.widthWeight = 16;
-      c2.leftAligned();
-      styleTeam(c2, !isHome);
-      table.addRow(row);
-    }
-  }
-  if (warn) {
-    const w = new UITableRow();
-    w.addText("⚠ " + warn).titleColor = Color.orange();
-    table.addRow(w);
-  }
-  const foot = new UITableRow();
-  const fc = foot.addText(info);
-  fc.titleFont = Font.systemFont(11);
-  fc.titleColor = Color.gray();
-  table.addRow(foot);
-  await table.present(false);
+  const esc = (x) => String(x ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const card = (p) => {
+    const isHome = p.home !== 0;  // home team first; his own team bright
+    const [first, second] = isHome ? [p.team, p.opp] : [p.opp, p.team];
+    const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
+    const pic = p.picture
+      ? `<img src="${esc(p.picture)}" alt="">`
+      : `<div class="noimg">${esc(p.name)}</div>`;
+    return `<div class="card">
+      ${pic}
+      <div class="badge">
+        <div class="top"><span class="stars">${p.stars}★</span>${p.bonus > 1 ? `<span class="bonus">+${Math.round((p.bonus - 1) * 100)}%</span>` : ""}</div>
+        <div class="teams">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
+        <div class="mid">${Math.round(p.q50 * p.bonus)}</div>
+        <div class="range">${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}</div>
+        ${p.injury !== "None" ? `<div class="inj">${esc(p.injury)}</div>` : ""}
+      </div></div>`;
+  };
+  // Sorare-like layout: two on top, three below
+  const rows = team.length ? [team.slice(0, 2), team.slice(2)] : [];
+  const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { margin:0; padding:14px 10px 30px; font-family:-apple-system,system-ui; color:#fff;
+         background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
+  .chance { font-size:30px; font-weight:800; text-align:center; margin-top:4px; }
+  .board { font-size:14px; color:#cbbff0; text-align:center; margin:4px 0 10px; }
+  .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:6px 0 16px; }
+  .cmp .n { font-size:44px; font-weight:800; line-height:1; text-align:center; }
+  .cmp .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
+  .cmp .s { font-size:38px; font-weight:800; color:${result && expected > target ? "#7CFC9A" : "#ff8a8a"}; }
+  .row { display:flex; justify-content:center; gap:8px; margin-bottom:12px; }
+  .card { width:31%; max-width:124px; display:flex; flex-direction:column; align-items:center; }
+  .card img { width:100%; border-radius:8px; display:block; }
+  .noimg { width:100%; aspect-ratio:0.62; border-radius:8px; background:#3a2a5e; display:flex; align-items:center;
+           justify-content:center; text-align:center; font-weight:700; padding:6px; box-sizing:border-box; }
+  .badge { width:100%; margin-top:5px; background:rgba(20,12,40,.85); border-radius:10px; padding:5px 4px 6px;
+           box-sizing:border-box; text-align:center; }
+  .top { display:flex; justify-content:center; gap:6px; font-size:13px; font-weight:700; }
+  .stars { color:#ffd54a; } .bonus { color:#ffb84a; }
+  .teams { font-size:13px; margin-top:2px; } .own { font-weight:800; color:#fff; } .opp { color:#8f86a8; }
+  .v { color:#8f86a8; margin:0 5px; font-size:11px; }
+  .mid { font-size:24px; font-weight:800; margin-top:2px; line-height:1.1; }
+  .range { font-size:12px; color:#cbbff0; }
+  .inj { font-size:11px; color:#ffb84a; margin-top:2px; }
+  .warn { color:#ffb84a; text-align:center; font-size:13px; margin:6px 0; }
+  .foot { color:#9d92bd; font-size:11px; text-align:center; margin-top:10px; }
+</style></head><body>
+  <div class="chance">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
+  <div class="board">${esc(boardLine)}</div>
+  ${result ? `<div class="cmp">
+      <div><div class="n">${expected}</div><div class="l">expected</div></div>
+      <div class="s">${sign}</div>
+      <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
+  ${rows.map((r) => `<div class="row">${r.map(card).join("")}</div>`).join("")}
+  ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
+  <div class="foot">mid = middle score, range = 10%–90% (edition bonus included)<br>${esc(info)}</div>
+</body></html>`;
+  const wv = new WebView();
+  await wv.loadHTML(html);
+  await wv.present(false);
 }
 Script.setShortcutOutput(lines.join("\n"));
 Script.complete();
