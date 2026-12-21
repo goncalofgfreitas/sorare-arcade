@@ -442,12 +442,13 @@ if (config.runsInApp) {
   const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <style>
   html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
-  :root { --cw: min(31vw, 124px, calc((100vh - 368px) * 0.31)); }  /* card width that fits one screen */
+  :root { --cw: min(31vw, 124px, calc((100vh - 388px) * 0.31)); }  /* card width that fits one screen */
   body { margin:0; padding:10px 8px 24px; box-sizing:border-box; font-family:-apple-system,system-ui; color:#fff;
          background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
   ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat, #2a1650; text-shadow:0 1px 4px rgba(0,0,0,.7); }` : ""}
-  .chance { font-size:26px; font-weight:800; text-align:center; margin-top:2px; }
-  .board { font-size:13px; color:#cbbff0; text-align:center; margin:2px 0 6px; }
+  .chance { font-size:26px; font-weight:800; text-align:center; margin-top:2px; padding:0 50px; }
+  .chance.lineup { font-size:20px; line-height:30px; white-space:nowrap; }
+  .board { font-size:13px; color:#cbbff0; text-align:center; margin:2px 0 6px; padding:0 50px; }
   .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:2px 0 8px; }
   .cmp .n { font-size:38px; font-weight:800; line-height:1; text-align:center; }
   .cmp .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
@@ -483,8 +484,8 @@ if (config.runsInApp) {
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body>
 <div class="pages" id="pages"><div class="page">
-  <div class="chance">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
-  <div class="board">${esc(boardLine)}</div>
+  <div class="chance lineup">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
+  <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
   ${result ? `<div class="cmp">
       <div><div class="n">${expected}</div><div class="l">expected</div></div>
       <div class="s">${sign}</div>
