@@ -295,7 +295,8 @@ lines.push(boardLine);
 if (result) {
   lines.push(`Chance of clearing ${target}: ${pct(chance)}`);
   for (const p of team) {
-    lines.push(`${p.name} ${p.stars}★ (${p.team} v ${p.opp}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
+    const game = p.home !== 0 ? `${p.team} v ${p.opp}` : `${p.opp} v ${p.team}`;  // home team first
+    lines.push(`${p.name} ${p.stars}★ (${game}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
   }
   lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16 · expected ${Math.round(result.mean)}`);
 } else if (tonight.ok) {
@@ -332,16 +333,21 @@ if (config.runsInApp) {
       c.widthWeight = 70;
       c.titleFont = Font.semiboldSystemFont(16);
       c.subtitleColor = Color.gray();
-      const own = row.addText(p.team);
-      own.widthWeight = 15;
-      own.rightAligned();
-      own.titleFont = Font.boldSystemFont(16);
-      own.titleColor = Color.dynamic(Color.black(), Color.white());
-      const opp = row.addText(`v ${p.opp}`);
-      opp.widthWeight = 15;
-      opp.rightAligned();
-      opp.titleFont = Font.systemFont(14);
-      opp.titleColor = Color.gray();
+      // home team first, away second; the player's own team bright, the other dimmed
+      const isHome = p.home !== 0;  // older files without "home": keep his team first
+      const [first, second] = isHome ? [p.team, p.opp] : [p.opp, p.team];
+      const styleTeam = (cell, isOwn) => {
+        cell.titleFont = isOwn ? Font.boldSystemFont(16) : Font.systemFont(14);
+        cell.titleColor = isOwn ? Color.dynamic(Color.black(), Color.white()) : Color.gray();
+      };
+      const c1 = row.addText(first);
+      c1.widthWeight = 15;
+      c1.rightAligned();
+      styleTeam(c1, isHome);
+      const c2 = row.addText(`v ${second}`);
+      c2.widthWeight = 15;
+      c2.rightAligned();
+      styleTeam(c2, !isHome);
       table.addRow(row);
     }
   }
