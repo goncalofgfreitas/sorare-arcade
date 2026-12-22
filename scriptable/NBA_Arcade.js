@@ -303,6 +303,106 @@ function correctedChance(p, target, cal) {
   return 1 / (1 + Math.exp(-z));
 }
 
+// ---------- Team mode (Sorare "squad"): the top 3 lineups of the squad count ----------
+async function fetchSquad() {
+  try {
+    const q = `query { currentUser { slug setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { level target state
+      ... on SquadStep { squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
+        user { slug nickname } taskAppearances { index bonus anyPlayer { slug displayName } } } } } } } } } }`;
+    const d = (await gql(q)).currentUser;
+    const st = d?.setBoard?.myCurrentStep;
+    if (!st) return null;
+    const lineups = (st.squadLeaderboardLineups || []).map((e) => e.lineup).filter((l) => l?.taskAppearances?.length)
+      .map((l) => ({ user: l.user?.nickname || "?", mine: l.user?.slug === d.slug,
+        players: l.taskAppearances.map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, bonus: a.bonus ?? 1 })) }));
+    return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, lineups };
+  } catch (e) { console.log("Squad not available: " + e.message); return null; }
+}
+
+// Best lineup for the squad: highest chance that the squad's top 3 lineups reach the step target.
+// Every player is simulated once and shared, so a player in two lineups moves in both.
+function teamPlan(pool, squad, tonight, liveInj, liveProj) {
+  const w = tonight.blend_w ?? 0.6, T = squad.target, N = N_SIMS;
+  const bySlug = new Map(tonight.players.map((p) => [p.player_slug, p]));
+  const raw = new Map();  // slug -> simulated scores without edition bonus
+  const zeros = new Float64Array(N);
+  const rawSim = (slug, row) => {
+    if (!raw.has(slug)) raw.set(slug, row ? simulatePlayer({ ...row, bonus: 1 }, N) : zeros);
+    return raw.get(slug);
+  };
+  // a teammate's player: tonight's range with the same live re-mix; ruled out -> 0
+  const liveRow = (slug) => {
+    const t = bySlug.get(slug);
+    if (!t) return null;
+    const inj = liveInj ? (liveInj.get(normName(t.name)) || "None") : t.injury;
+    if (inj === "Out" || inj === "Doubtful") return null;
+    const proj = liveProj?.get(slug);
+    const sh = proj != null && t.model_mean != null ? w * t.model_mean + (1 - w) * proj - t.mean : 0;
+    return { ...t, q10: t.q10 + sh, q25: t.q25 + sh, q50: t.q50 + sh, q75: t.q75 + sh, q90: t.q90 + sh, mean: t.mean + sh };
+  };
+  for (const r of pool) raw.set(r.player_slug, simulatePlayer({ ...r, bonus: 1 }, N));  // your players (already live)
+  const lineupTotal = (players) => {
+    const tot = new Float64Array(N);
+    for (const pl of players) {
+      const s = raw.has(pl.slug) ? raw.get(pl.slug) : rawSim(pl.slug, liveRow(pl.slug));
+      for (let i = 0; i < N; i++) tot[i] += s[i] * pl.bonus;
+    }
+    return tot;
+  };
+  const others = squad.lineups.filter((l) => !l.mine).map((l) => ({ ...l, tot: lineupTotal(l.players) }));
+  const a1 = new Float64Array(N), a2 = new Float64Array(N), a3 = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    let x = 0, y = 0, z = 0;
+    for (const o of others) { const v = o.tot[i]; if (v > x) { z = y; y = x; x = v; } else if (v > y) { z = y; y = v; } else if (v > z) z = v; }
+    a1[i] = x; a2[i] = y; a3[i] = z;
+  }
+  // team clears if the others' top 3 already do, or if your lineup beats their 3rd and closes the gap
+  const chanceWith = (M) => {
+    let hits = 0;
+    for (let i = 0; i < N; i++) if (a1[i] + a2[i] + a3[i] >= T || (M[i] > a3[i] && a1[i] + a2[i] + M[i] >= T)) hits++;
+    return hits / N;
+  };
+  const p0 = chanceWith(zeros);
+  // candidates: as for Arcade, plus bolder ones, with and without your teammates' players
+  const half = pool.map((p) => Math.round(p.stars * 2));
+  const theirs = new Set(others.flatMap((o) => o.players.map((p) => p.slug)));
+  const banTheirs = new Set(pool.map((p, i) => (theirs.has(p.player_slug) ? i : -1)).filter((i) => i >= 0));
+  const found = new Map();
+  const add = (t) => { if (t) found.set(t.join(","), t); };
+  for (const ban of [null, banTheirs]) {
+    for (let j = 0; j < 15; j++) {
+      const wt = -0.6 + (3.6 * j) / 14;
+      const vals = pool.map((p) => p.bonus * (p.q50 + wt * (p.q90 - p.q50)));
+      const best = knapsack(vals, half, ban);
+      add(best);
+      if (best) for (const i of best) add(knapsack(vals, half, new Set([...(ban || []), i])));
+    }
+  }
+  let best = null;
+  for (const team of found.values()) {
+    const M = new Float64Array(N);
+    for (const j of team) { const s = raw.get(pool[j].player_slug); for (let i = 0; i < N; i++) M[i] += s[i] * pool[j].bonus; }
+    const p = chanceWith(M);
+    const mean = M.reduce((a, b) => a + b, 0) / N;
+    if (!best || p > best.p || (p === best.p && mean > best.mean)) best = { team, p, mean, M };
+  }
+  // how often each teammate's lineup ends up among the counted 3 (with your suggested lineup in)
+  if (best) for (const o of others) {
+    let c = 0;
+    for (let i = 0; i < N; i++) {
+      const v = o.tot[i];
+      let above = (best.M[i] > v ? 1 : 0);
+      for (const q of others) if (q !== o && q.tot[i] > v) above++;
+      if (above < 3) c++;
+    }
+    o.counts = c / N;
+    o.mean = o.tot.reduce((a, b) => a + b, 0) / N;
+  }
+  const minePosted = squad.lineups.find((l) => l.mine);
+  const pMine = minePosted ? chanceWith(lineupTotal(minePosted.players)) : null;
+  return { best, p0, pMine, others: others.sort((x, y) => (y.mean ?? 0) - (x.mean ?? 0)) };
+}
+
 // ---------- Build tonight's pool from your cards ----------
 function buildPool(cards, tonight, liveInj, liveProj) {
   const w = tonight.blend_w ?? 0.6;
@@ -344,8 +444,8 @@ HEADERS = {
 };
 
 const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const [cards, board, tonight, liveInj, liveProj, background] = await Promise.all(
-  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground()]);
+const [cards, board, tonight, liveInj, liveProj, background, squad] = await Promise.all(
+  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad()]);
 
 const lines = [];
 const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -393,6 +493,10 @@ const pickPool = pool.filter((r) => r.proj != null && r.avg10 != null).map((r) =
 let picker = pickPool.filter((r) => r.meets).sort((a, b) => b.pickScore - a.pickScore)[0];
 if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || b.proj - a.proj)[0] || null;
 
+// ---------- Team plan ----------
+const plan = squad && tonight.ok && pool.length >= TEAM_SIZE ? teamPlan(pool, squad, tonight, liveInj, liveProj) : null;
+const teamCards = plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
+
 // ---------- Output ----------
 const pct = (x) => `${Math.round(x * 100)}%`;
 const team = result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
@@ -410,6 +514,7 @@ if (result) {
 } else if (tonight.ok) {
   lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
 }
+if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")} · without you ${pct(plan.p0)}`);
 if (picker) lines.push(`Daily pick${picker.meets ? "" : " (best available, below criteria)"}: ${picker.name} · proj ${picker.proj.toFixed(1)} · L10 ${picker.avg10.toFixed(1)} · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}`);
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
@@ -482,9 +587,32 @@ if (config.runsInApp) {
   .pstats .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
   .edge { color:#7CFC9A; } .edge.neg { color:#ff8a8a; }
   .pname { text-align:center; font-size:18px; font-weight:800; margin-top:10px; }
+  .row.sm { gap:5px; }
+  .row.sm .card { width:calc((100vw - 40px) / 5); }
+  .row.sm .top, .row.sm .teams, .row.sm .range { font-size:10px; }
+  .row.sm .v { margin:0 2px; font-size:9px; }
+  .row.sm .mid { font-size:16px; }
+  .mates { margin:6px 4px 0; font-size:12px; }
+  .mate { display:flex; justify-content:space-between; padding:4px 8px; border-radius:8px; background:rgba(20,12,40,.6); margin-bottom:3px; }
+  .mate .who { font-weight:700; } .mate .num { color:#cbbff0; }
+  .mate.out { opacity:.55; }
+  .team-note { text-align:center; font-size:12px; color:#cbbff0; margin-top:4px; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body${warn ? ' class="haswarn"' : ""}>
-<div class="pages" id="pages"><div class="page">
+<div class="pages" id="pages">${squad ? `<div class="page">
+  <div class="chance">Team: ${plan?.best ? pct(plan.best.p) : "–"}</div>
+  <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${plan ? plan.others.length : 0} lineups in</div>
+  ${plan?.best ? `<div class="cmp">
+      <div><div class="n">${pct(plan.p0)}</div><div class="l">without you</div></div>
+      <div class="s" style="color:#cbbff0">→</div>
+      <div><div class="n">${pct(plan.best.p)}</div><div class="l">with this lineup</div></div></div>
+    <div class="row sm">${teamCards.map(card).join("")}</div>
+    <div class="team-note">expected ${Math.round(plan.best.mean)}${plan.pMine != null ? ` · your submitted lineup: ${pct(plan.pMine)}` : ""}</div>
+    <div class="mates">${plan.others.map((o) => `<div class="mate${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}</span>
+      <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`
+    : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
+  <div class="foot">counts = how often that lineup is among the squad's top 3 · simulated chance (no correction yet)</div>
+</div>` : ""}<div class="page">
   <div class="chance lineup">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
   <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
   ${result ? `<div class="cmp">
@@ -514,11 +642,15 @@ if (config.runsInApp) {
       ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
   })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
 </div></div>
-<div class="dots" id="dots"><b>●</b> ●</div>
+<div class="dots" id="dots"></div>
 <script>
   const pg = document.getElementById("pages"), dots = document.getElementById("dots");
-  pg.addEventListener("scroll", () => { const i = Math.round(pg.scrollLeft / pg.clientWidth);
-    dots.innerHTML = i ? "● <b>●</b>" : "<b>●</b> ●"; });
+  const n = pg.children.length, home = ${squad ? 1 : 0};  // open on the Arcade page
+  const draw = (k) => { dots.innerHTML = Array.from({ length: n }, (_, j) => j === k ? "<b>●</b>" : "●").join(" "); };
+  const goHome = () => { pg.style.scrollSnapType = "none"; pg.scrollLeft = home * pg.clientWidth; pg.style.scrollSnapType = ""; draw(home); };
+  goHome();
+  window.addEventListener("load", goHome);
+  pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
 </script>
 </body></html>`;
   const wv = new WebView();
