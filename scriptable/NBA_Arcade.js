@@ -306,7 +306,8 @@ function correctedChance(p, target, cal) {
 // ---------- Team mode (Sorare "squad"): the top 3 lineups of the squad count ----------
 async function fetchSquad() {
   try {
-    const q = `query { currentUser { slug setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { level target state
+    const q = `query { currentUser { slug squad(sport: NBA) { playsCurrentMatchday captain { slug nickname } }
+      setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { level target state
       ... on SquadStep { squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
         user { slug nickname } taskAppearances { index bonus anyPlayer { slug displayName } } } } } } } } } }`;
     const d = (await gql(q)).currentUser;
@@ -315,7 +316,9 @@ async function fetchSquad() {
     const lineups = (st.squadLeaderboardLineups || []).map((e) => e.lineup).filter((l) => l?.taskAppearances?.length)
       .map((l) => ({ user: l.user?.nickname || "?", mine: l.user?.slug === d.slug,
         players: l.taskAppearances.map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, bonus: a.bonus ?? 1 })) }));
-    return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, lineups };
+    return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, lineups,
+      play: d.squad?.playsCurrentMatchday ?? null, captain: d.squad?.captain?.nickname || null,
+      iAmCaptain: !!d.squad?.captain?.slug && d.squad.captain.slug === d.slug };
   } catch (e) { console.log("Squad not available: " + e.message); return null; }
 }
 
@@ -520,6 +523,7 @@ if (result) {
 } else if (tonight.ok) {
   lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
 }
+if (squad && squad.play != null) lines.push(`Captain's call: ${squad.play ? "PLAY" : "SKIP"} tonight`);
 if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")} · without you ${pct(plan.p0)}`);
 if (picker) lines.push(`Daily pick${picker.meets ? "" : " (best available, below criteria)"}: ${picker.name} · proj ${picker.proj.toFixed(1)} · L10 ${picker.avg10.toFixed(1)} · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}`);
 if (warn) lines.push("⚠ " + warn);
@@ -602,12 +606,16 @@ if (config.runsInApp) {
   .mate { display:flex; justify-content:space-between; padding:4px 8px; border-radius:8px; background:rgba(20,12,40,.6); margin-bottom:3px; }
   .mate .who { font-weight:700; } .mate .num { color:#cbbff0; }
   .mate.out { opacity:.55; }
+  .call { text-align:center; margin:2px auto 4px; font-size:14px; font-weight:800; padding:4px 12px; border-radius:14px; width:max-content; }
+  .call.play { background:rgba(124,252,154,.18); color:#7CFC9A; }
+  .call.skip { background:rgba(255,184,74,.18); color:#ffb84a; }
   .team-note { text-align:center; font-size:12px; color:#cbbff0; margin-top:4px; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body${warn ? ' class="haswarn"' : ""}>
 <div class="pages" id="pages">${squad ? `<div class="page">
   <div class="chance">Team: ${plan?.best ? pct(plan.best.p) : "–"}</div>
   <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${plan ? plan.others.length : 0} lineups in</div>
+  ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "▶ Captain says: PLAY tonight" : "⏸ Captain says: SKIP tonight"}${squad.captain && !squad.iAmCaptain ? ` · ${esc(squad.captain)}` : squad.iAmCaptain ? " · you" : ""}</div>`}
   ${plan?.best ? (() => {
     const te = Math.round(plan.best.teamMean), ts = te > squad.target ? ">" : te < squad.target ? "<" : "=";
     return `<div class="cmp">
