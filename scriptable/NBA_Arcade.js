@@ -506,9 +506,8 @@ if (config.runsInApp) {
       <div class="pname">${esc(picker.name)}</div>
       <div class="teams" style="text-align:center;font-size:15px;margin-top:3px">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
       <div class="pstats">
-        <div><div class="n">${picker.proj.toFixed(1)}</div><div class="l">projection</div></div>
-        <div><div class="n">${picker.avg10.toFixed(1)}</div><div class="l">last-10 avg</div></div>
-        <div><div class="n edge${picker.edge < 0 ? " neg" : ""}">${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}</div><div class="l">edge</div></div>
+        <div><div class="n edge${picker.proj > MIN_PROJECTED ? "" : " neg"}">${picker.proj.toFixed(1)}</div><div class="l">projection</div></div>
+        <div><div class="n edge${picker.edge > MIN_DAILY_PICKER ? "" : " neg"}">${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}</div><div class="l">edge</div></div>
       </div>
       <div class="crit">${picker.meets ? `Meets both criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
         : `Best available: below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`}</div>
