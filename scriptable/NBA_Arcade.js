@@ -132,6 +132,44 @@ async function fetchBackground() {
   } catch (e) { return null; }
 }
 
+// Your submitted lineup on the current step: 5 cards (player slug, edition bonus, picture)
+async function fetchSubmitted() {
+  try {
+    const q = `query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep { myLineups {
+      ... on TaskLineup { id taskAppearances { ... on TaskAppearance { index
+        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) }
+        card { ... on NBACard { skinEdition { bonus variantName } pictureUrl } } } } } } } } } }`;
+    const lineups = (await gql(q)).currentUser.setBoard?.myCurrentStep?.myLineups || [];
+    const apps = lineups.map((l) => l.taskAppearances || []).find((a) => a.length) || [];
+    return apps.sort((a, b) => a.index - b.index).map((a) => ({
+      slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, stars: a.anyPlayer?.gameplayTierStars,
+      bonus: a.card?.skinEdition?.bonus ?? 1, picture: a.card?.pictureUrl || null }));
+  } catch (e) { console.log("Couldn't read your submitted lineup: " + e.message); return null; }
+}
+
+// New York clock time ("2026-12-21T19:00:00", any trailing Z ignored) -> the real moment
+function nyTime(s) {
+  const wall = Date.parse(String(s).slice(0, 19) + "Z");
+  const f = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(wall));
+  const g = (t) => Number(f.find((x) => x.type === t).value);
+  const shown = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour") % 24, g("minute"));
+  return new Date(wall + (wall - shown));
+}
+
+// Chance and expected total of one fixed lineup (same simulation as the optimiser)
+function lineupChance(team, target) {
+  const sims = team.map((p) => simulatePlayer(p, N_SIMS));
+  let hits = 0, sum = 0;
+  for (let i = 0; i < N_SIMS; i++) {
+    let tot = 0;
+    for (const s of sims) tot += s[i];
+    sum += tot;
+    if (tot >= target) hits++;
+  }
+  return { p: hits / N_SIMS, mean: sum / N_SIMS };
+}
+
 async function fetchBoard() {
   try {
     const b = (await gql(BOARD_QUERY)).currentUser.setBoard;
@@ -372,18 +410,43 @@ if (FORCE_STEP) {
   boardLine = "Couldn't read your board: showing step 1";
 }
 
-let result = null, chance = null;
-const { pool, notes } = tonight.ok ? buildPool(cards, tonight, liveInj, liveProj) : { pool: [], notes: [] };
-if (tonight.ok) {
+// Arcade locks when the first game starts: from then on show your submitted lineup, pre-game
+const tips = tonight.ok && tonight.date === todayET ? tonight.players.map((p) => p.tip_et).filter(Boolean).map(nyTime) : [];
+const firstTip = tips.length ? new Date(Math.min(...tips)) : null;
+const locked = !!firstTip && Date.now() >= firstTip.getTime() && !FORCE_STEP;
+const lockClock = firstTip ? new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Lisbon", hour: "2-digit", minute: "2-digit" }).format(firstTip) : "";
+const submitted = locked ? await fetchSubmitted() : null;
+
+let result = null, chance = null, submittedTeam = null;
+// once locked, ranges come from the last pre-game tonight.json (no live injury or projection changes)
+const { pool, notes } = tonight.ok ? buildPool(cards, tonight, locked ? null : liveInj, locked ? null : liveProj) : { pool: [], notes: [] };
+if (tonight.ok && locked && submitted && submitted.length) {
+  const bySlug = new Map(tonight.players.map((p) => [p.player_slug, p]));
+  submittedTeam = submitted.map((a) => {
+    const t = bySlug.get(a.slug);
+    return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, avg10: null, proj: null }
+      : { name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, missing: true };
+  });
+  const known = submittedTeam.filter((p) => !p.missing);
+  if (known.length) {
+    const r = lineupChance(known, target);
+    result = { team: known.map((_, i) => i), p: r.p, mean: r.mean };
+    chance = correctedChance(r.p, target, tonight.calibration);
+  }
+  boardLine += ` · locked ${lockClock}`;
+  if (/^tonight.json is \d+ min old$/.test(warn)) warn = "";  // frozen at lock on purpose
+} else if (tonight.ok) {
   result = bestLineup(pool, target);
   if (result) chance = correctedChance(result.p, target, tonight.calibration);
+  if (locked) boardLine += ` · locked ${lockClock}, no lineup found`;
 }
 
 // ---------- Daily pick (rules from the NBA2 script) ----------
 // edge = Sorare projection - last-10 average. Meets the criteria if edge > MIN_DAILY_PICKER and
 // projection > MIN_PROJECTED; best = largest (edge - 7) x (projection - 20). If nobody meets both,
 // the player who misses them by the least (then the highest projection).
-const pickPool = pool.filter((r) => r.proj != null && r.avg10 != null).map((r) => ({
+const pickSource = locked ? buildPool(cards, tonight, liveInj, liveProj).pool : pool;
+const pickPool = pickSource.filter((r) => r.proj != null && r.avg10 != null).map((r) => ({
   ...r,
   edge: r.proj - r.avg10,
   meets: r.proj - r.avg10 > MIN_DAILY_PICKER && r.proj > MIN_PROJECTED,
@@ -395,12 +458,16 @@ if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || 
 
 // ---------- Output ----------
 const pct = (x) => `${Math.round(x * 100)}%`;
-const team = result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
+const team = submittedTeam ? submittedTeam.filter((p) => !p.missing).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus)
+  : result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
+const missingNames = submittedTeam ? submittedTeam.filter((p) => p.missing).map((p) => p.name) : [];
+if (missingNames.length) warn = (warn ? warn + " · " : "") + `no pre-game range for ${missingNames.join(", ")}`;
+const title = submittedTeam ? "Pre-game chance" : "Chance of clearing";
 lines.push(boardLine);
 const expected = result ? Math.round(result.mean) : null;
 const sign = result ? (expected > target ? ">" : expected < target ? "<" : "=") : "";
 if (result) {
-  lines.push(`Chance of clearing ${target}: ${pct(chance)}`);
+  lines.push(`${title} ${target}: ${pct(chance)}${submittedTeam ? " (your submitted lineup)" : ""}`);
   lines.push(`Expected ${expected} ${sign} Target ${target}`);
   for (const p of team) {
     const game = p.home !== 0 ? `${p.team} v ${p.opp}` : `${p.opp} v ${p.team}`;  // home team first
@@ -413,7 +480,7 @@ if (result) {
 if (picker) lines.push(`Daily pick${picker.meets ? "" : " (best available, below criteria)"}: ${picker.name} · proj ${picker.proj.toFixed(1)} · L10 ${picker.avg10.toFixed(1)} · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}`);
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
-  ? `${tonight.games} games · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
+  ? `${tonight.games} games · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ${locked ? `ranges from ${new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Lisbon", hour: "2-digit", minute: "2-digit" }).format(new Date(tonight.generated_at_utc))} (last pre-game update)` : `ranges ${ageMin} min old`} · ${((Date.now() - t0) / 1000).toFixed(1)}s`
   : "";
 console.log(lines.join("\n") + "\n" + info);
 if (notes.length) console.log("Left out: " + notes.join("; "));
@@ -484,7 +551,7 @@ if (config.runsInApp) {
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body>
 <div class="pages" id="pages"><div class="page">
-  <div class="chance lineup">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
+  <div class="chance lineup">${result ? `${title}: ${pct(chance)}` : "No lineup"}</div>
   <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
   ${result ? `<div class="cmp">
       <div><div class="n">${expected}</div><div class="l">expected</div></div>

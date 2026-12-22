@@ -40,16 +40,23 @@ jobs:
           from zoneinfo import ZoneInfo
           NY = ZoneInfo("America/New_York")
           run = True
-          if os.environ["EVENT"] == "schedule" and os.environ["CRON"].startswith("5,10"):
-              run = False
+          five_min = os.environ["CRON"].startswith("5,10")
+          if os.environ["EVENT"] == "schedule":
+              run = not five_min
               try:
                   d = json.load(open("work/tonight.json", encoding="utf-8"))
                   # tip_et is New York clock time (the trailing Z is not UTC)
                   tips = [datetime.fromisoformat(p["tip_et"][:19]).replace(tzinfo=NY) for p in d.get("players", []) if p.get("tip_et")]
-                  if tips:
+                  today_ny = datetime.now(NY).date().isoformat()
+                  if tips and d.get("date") == today_ny:
                       now, first = datetime.now(timezone.utc), min(tips)
-                      run = first - timedelta(minutes=65) <= now <= first + timedelta(minutes=5)
-              except Exception as e:  # no tonight.json yet: skip, the 30-minute runs will make it
+                      if five_min:
+                          run = first - timedelta(minutes=65) <= now <= first + timedelta(minutes=5)
+                      # once the first game is under way the Arcade is locked: keep the last
+                      # pre-game tonight.json (the phone shows your lineup's pre-game chance from it)
+                      if now > first + timedelta(minutes=5):
+                          run = False
+              except Exception as e:  # no tonight.json yet: the 30-minute runs make it
                   print(f"note={e}")
           print(f"run={'true' if run else 'false'}")
           PY
