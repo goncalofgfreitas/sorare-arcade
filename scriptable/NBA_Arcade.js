@@ -386,6 +386,12 @@ function teamPlan(pool, squad, tonight, liveInj, liveProj) {
     const mean = M.reduce((a, b) => a + b, 0) / N;
     if (!best || p > best.p || (p === best.p && mean > best.mean)) best = { team, p, mean, M };
   }
+  // expected squad total: the top 3 lineups, your suggested one included
+  if (best) {
+    let sum = 0;
+    for (let i = 0; i < N; i++) sum += a1[i] + a2[i] + a3[i] + Math.max(0, best.M[i] - a3[i]);
+    best.teamMean = sum / N;
+  }
   // how often each teammate's lineup ends up among the counted 3 (with your suggested lineup in)
   if (best) for (const o of others) {
     let c = 0;
@@ -602,14 +608,17 @@ if (config.runsInApp) {
 <div class="pages" id="pages">${squad ? `<div class="page">
   <div class="chance">Team: ${plan?.best ? pct(plan.best.p) : "–"}</div>
   <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${plan ? plan.others.length : 0} lineups in</div>
-  ${plan?.best ? `<div class="cmp">
-      <div><div class="n">${pct(plan.p0)}</div><div class="l">without you</div></div>
-      <div class="s" style="color:#cbbff0">→</div>
-      <div><div class="n">${pct(plan.best.p)}</div><div class="l">with this lineup</div></div></div>
+  ${plan?.best ? (() => {
+    const te = Math.round(plan.best.teamMean), ts = te > squad.target ? ">" : te < squad.target ? "<" : "=";
+    return `<div class="cmp">
+      <div><div class="n">${te}</div><div class="l">expected (top 3)</div></div>
+      <div class="s" style="color:${te > squad.target ? "#7CFC9A" : "#ff8a8a"}">${ts}</div>
+      <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
     <div class="row sm">${teamCards.map(card).join("")}</div>
-    <div class="team-note">expected ${Math.round(plan.best.mean)}${plan.pMine != null ? ` · your submitted lineup: ${pct(plan.pMine)}` : ""}</div>
+    <div class="team-note">your lineup expected ${Math.round(plan.best.mean)} · without you ${pct(plan.p0)} → with it ${pct(plan.best.p)}${plan.pMine != null ? ` · your submitted lineup: ${pct(plan.pMine)}` : ""}</div>
     <div class="mates">${plan.others.map((o) => `<div class="mate${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}</span>
-      <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`
+      <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`;
+  })()
     : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
   <div class="foot">counts = how often that lineup is among the squad's top 3 · simulated chance (no correction yet)</div>
 </div>` : ""}<div class="page">
