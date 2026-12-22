@@ -169,6 +169,20 @@ function lineupChance(team, target) {
   return { p: hits / N_SIMS, mean: sum / N_SIMS };
 }
 
+// Your submitted Daily Picker player (Sorare: DecisivePlayerPickerTask), with Sorare's own lock flag
+async function fetchDailyPick() {
+  try {
+    const q = `query { currentUser { setPlayTasks(sport: NBA) { ... on DecisivePlayerPickerTask { title
+      taskAppearances { locked status anyPlayer { slug displayName } averageScore(type: LAST_TEN_PLAYED_SO5_AVERAGE_SCORE)
+        card { pictureUrl } game { date statusTyped } } } } } }`;
+    const tasks = (await gql(q)).currentUser.setPlayTasks || [];
+    const a = tasks.map((t) => t?.taskAppearances?.[0]).find(Boolean);
+    if (!a?.anyPlayer?.slug) return null;
+    return { slug: a.anyPlayer.slug, name: a.anyPlayer.displayName, locked: !!a.locked,
+      gameStatus: a.game?.statusTyped || null, avg10: a.averageScore ?? null, picture: a.card?.pictureUrl || null };
+  } catch (e) { console.log("Couldn't read your daily pick: " + e.message); return null; }
+}
+
 // A player is locked once his own game has started (GitHub marks him started and keeps his pre-game numbers)
 const hasStarted = (t) => !!t && (t.started || (t.tip_et && Date.now() >= nyTime(t.tip_et).getTime()));
 
@@ -494,8 +508,8 @@ HEADERS = {
 };
 
 const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const [cards, board, tonight, liveInj, liveProj, background, squad, submitted] = await Promise.all(
-  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted()]);
+const [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick] = await Promise.all(
+  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick()]);
 
 const lines = [];
 const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -557,6 +571,20 @@ const pickPool = pool.filter((r) => r.proj != null && r.avg10 != null).map((r) =
 }));
 let picker = pickPool.filter((r) => r.meets).sort((a, b) => b.pickScore - a.pickScore)[0];
 if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || b.proj - a.proj)[0] || null;
+let pickLocked = false;
+if (dailyPick) {
+  const t = bySlugT.get(dailyPick.slug);
+  pickLocked = dailyPick.locked || (dailyPick.gameStatus && dailyPick.gameStatus !== "scheduled") || hasStarted(t);
+  if (pickLocked) {
+    const cardAvg = cards.map((c) => c?.anyPlayer).find((a) => a?.slug === dailyPick.slug)?.averageScore;
+    const proj = liveProj?.get(dailyPick.slug) ?? null;
+    const avg10 = dailyPick.avg10 ?? cardAvg ?? null;
+    const edge = proj != null && avg10 != null ? proj - avg10 : null;
+    picker = { player_slug: dailyPick.slug, name: dailyPick.name, picture: dailyPick.picture || null,
+      team: t?.team || "", opp: t?.opp || "", home: t?.home ?? 1, injury: t?.injury || "None",
+      proj, avg10, edge, meets: edge != null && edge > MIN_DAILY_PICKER && proj > MIN_PROJECTED };
+  }
+}
 
 // ---------- Team plan ----------
 const plan = squad && squad.play !== false && tonight.ok && pool.length >= TEAM_SIZE ? teamPlan(pool, squad, tonight, liveInj, liveProj) : null;
@@ -587,7 +615,7 @@ if (result) {
 }
 if (squad && squad.play != null) lines.push(`Captain's call: ${squad.play ? "PLAY" : "SKIP"} tonight`);
 if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")} · without you ${pct(plan.p0)}`);
-if (picker) lines.push(`Daily pick${picker.meets ? "" : " (best available, below criteria)"}: ${picker.name} · proj ${picker.proj.toFixed(1)} · L10 ${picker.avg10.toFixed(1)} · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}`);
+if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
   ? `${tonight.games} games${gamesStarted ? ` (${gamesStarted} started)` : ""} · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
@@ -703,7 +731,7 @@ if (config.runsInApp) {
   <div class="foot">mid = middle score, range = 10%–90% (edition bonus included)<br>${esc(info)}</div>
 </div><div class="page">
   <div class="chance">Daily pick</div>
-  <div class="board">Sorare projection vs last-10 average</div>
+  <div class="board">${pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
   ${picker ? (() => {
     const isHome = picker.home !== 0;
     const [first, second] = isHome ? [picker.team, picker.opp] : [picker.opp, picker.team];
@@ -713,11 +741,13 @@ if (config.runsInApp) {
       <div class="pname">${esc(picker.name)}</div>
       <div class="teams" style="text-align:center;font-size:15px;margin-top:3px">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
       <div class="pstats">
-        <div><div class="n edge${picker.proj > MIN_PROJECTED ? "" : " neg"}">${picker.proj.toFixed(1)}</div><div class="l">projection</div></div>
-        <div><div class="n edge${picker.edge > MIN_DAILY_PICKER ? "" : " neg"}">${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}</div><div class="l">edge</div></div>
+        <div><div class="n edge${picker.proj > MIN_PROJECTED ? "" : " neg"}">${picker.proj != null ? picker.proj.toFixed(1) : "–"}</div><div class="l">projection</div></div>
+        <div><div class="n edge${picker.edge > MIN_DAILY_PICKER ? "" : " neg"}">${picker.edge != null ? `${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : "–"}</div><div class="l">edge</div></div>
       </div>
       <div class="crit">${picker.meets ? `Meets both criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
+        : pickLocked ? `Below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
         : `Best available: below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`}</div>
+      ${dailyPick && !pickLocked ? `<div class="crit">${dailyPick.slug === picker.player_slug ? "This is your current pick ✓" : `Your current pick: ${esc(dailyPick.name)}`}</div>` : ""}
       ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
   })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
 </div></div>
