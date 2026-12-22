@@ -503,7 +503,7 @@ let picker = pickPool.filter((r) => r.meets).sort((a, b) => b.pickScore - a.pick
 if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || b.proj - a.proj)[0] || null;
 
 // ---------- Team plan ----------
-const plan = squad && tonight.ok && pool.length >= TEAM_SIZE ? teamPlan(pool, squad, tonight, liveInj, liveProj) : null;
+const plan = squad && squad.play !== false && tonight.ok && pool.length >= TEAM_SIZE ? teamPlan(pool, squad, tonight, liveInj, liveProj) : null;
 const teamCards = plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 
 // ---------- Output ----------
@@ -608,14 +608,14 @@ if (config.runsInApp) {
   .mate.out { opacity:.55; }
   .call { text-align:center; margin:2px auto 4px; font-size:14px; font-weight:800; padding:4px 12px; border-radius:14px; width:max-content; }
   .call.play { background:rgba(124,252,154,.18); color:#7CFC9A; }
-  .call.skip { background:rgba(255,184,74,.18); color:#ffb84a; }
+  .call.skip { background:rgba(255,138,138,.18); color:#ff8a8a; }
   .team-note { text-align:center; font-size:12px; color:#cbbff0; margin-top:4px; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body${warn ? ' class="haswarn"' : ""}>
 <div class="pages" id="pages">${squad ? `<div class="page">
-  <div class="chance">Team: ${plan?.best ? pct(plan.best.p) : "–"}</div>
-  <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${plan ? plan.others.length : 0} lineups in</div>
-  ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "▶ Captain says: PLAY tonight" : "⏸ Captain says: SKIP tonight"}${squad.captain && !squad.iAmCaptain ? ` · ${esc(squad.captain)}` : squad.iAmCaptain ? " · you" : ""}</div>`}
+  <div class="chance">${squad.play === false ? "Team" : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
+  <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${squad.lineups.filter((l) => !l.mine).length} lineups in</div>
+  ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
   ${plan?.best ? (() => {
     const te = Math.round(plan.best.teamMean), ts = te > squad.target ? ">" : te < squad.target ? "<" : "=";
     return `<div class="cmp">
@@ -627,8 +627,8 @@ if (config.runsInApp) {
     <div class="mates">${plan.others.map((o) => `<div class="mate${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}</span>
       <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`;
   })()
-    : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
-  <div class="foot">counts = how often that lineup is among the squad's top 3 · simulated chance (no correction yet)</div>
+    : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
+  ${squad.play === false ? "" : `<div class="foot">counts = how often that lineup is among the squad's top 3 · simulated chance (no correction yet)</div>`}
 </div>` : ""}<div class="page">
   <div class="chance lineup">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
   <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
