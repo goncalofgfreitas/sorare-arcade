@@ -443,6 +443,7 @@ if (config.runsInApp) {
 <style>
   html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
   :root { --cw: min(31vw, 124px, calc((100vh - 388px) * 0.31)); }  /* card width that fits one screen */
+  body.haswarn { --cw: min(31vw, 124px, calc((100vh - 416px) * 0.31)); }  /* room for the warning line */
   body { margin:0; padding:10px 8px 24px; box-sizing:border-box; font-family:-apple-system,system-ui; color:#fff;
          background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
   ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat, #2a1650; text-shadow:0 1px 4px rgba(0,0,0,.7); }` : ""}
@@ -482,7 +483,7 @@ if (config.runsInApp) {
   .edge { color:#7CFC9A; } .edge.neg { color:#ff8a8a; }
   .pname { text-align:center; font-size:18px; font-weight:800; margin-top:10px; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
-</style></head><body>
+</style></head><body${warn ? ' class="haswarn"' : ""}>
 <div class="pages" id="pages"><div class="page">
   <div class="chance lineup">${result ? `Chance of clearing: ${pct(chance)}` : "No lineup"}</div>
   <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
