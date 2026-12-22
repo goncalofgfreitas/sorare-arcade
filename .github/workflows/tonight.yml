@@ -1,14 +1,14 @@
 name: Tonight's ranges
 # Every 30 minutes from 08:00 UTC (right after the morning refresh) through the evening: latest injury report + Sorare projections
 # -> tonight.json on the data branch, which the phone reads.
-# Plus every 5 minutes in the hour before the first tip-off (Arcade locks then);
-# those extra runs check the tip-off time first and stop straight away outside that hour.
+# Plus every 5 minutes from an hour before the first tip-off until the last game starts
+# (Arcade locks each player at his own tip-off); outside that window those runs stop straight away.
 on:
   schedule:
     - cron: "*/30 8-23 * * *"
-    - cron: "0,30 0-2 * * *"
+    - cron: "0,30 0-4 * * *"
     - cron: "5,10,15,20,25,35,40,45,50,55 15-23 * * *"
-    - cron: "5,10,15,20,25,35,40,45,50,55 0-2 * * *"
+    - cron: "5,10,15,20,25,35,40,45,50,55 0-4 * * *"
   workflow_dispatch:
 concurrency:
   group: data-branch
@@ -49,12 +49,13 @@ jobs:
                   tips = [datetime.fromisoformat(p["tip_et"][:19]).replace(tzinfo=NY) for p in d.get("players", []) if p.get("tip_et")]
                   today_ny = datetime.now(NY).date().isoformat()
                   if tips and d.get("date") == today_ny:
-                      now, first = datetime.now(timezone.utc), min(tips)
+                      now, first, last = datetime.now(timezone.utc), min(tips), max(tips)
+                      # Arcade locks player by player at his own tip-off: 5-minute runs from an hour
+                      # before the first game until the last one starts (started players stay frozen
+                      # in tonight.json); no runs once every game has started
                       if five_min:
-                          run = first - timedelta(minutes=65) <= now <= first + timedelta(minutes=5)
-                      # once the first game is under way the Arcade is locked: keep the last
-                      # pre-game tonight.json (the phone shows your lineup's pre-game chance from it)
-                      if now > first + timedelta(minutes=5):
+                          run = first - timedelta(minutes=65) <= now <= last + timedelta(minutes=5)
+                      if now > last + timedelta(minutes=5):
                           run = False
               except Exception as e:  # no tonight.json yet: the 30-minute runs make it
                   print(f"note={e}")

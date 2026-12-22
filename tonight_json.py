@@ -18,6 +18,27 @@ from daily_lineup import tonight_ranges
 from lineup import ARCADE_TARGETS, BLEND_W, QCOLS
 
 
+def freeze_started(records, date):
+    """Arcade locks player by player, when his own game starts. Players whose game has started keep
+    the numbers of the last update before tip-off (marked started); the others keep updating."""
+    now_ny = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
+    prev_path = WORK / "tonight.json"
+    prev = {}
+    try:
+        old = json.loads(prev_path.read_text(encoding="utf-8"))
+        if old.get("date") == date:
+            prev = {r["player_slug"]: r for r in old.get("players", [])}
+    except (OSError, ValueError):
+        pass
+    out = []
+    for r in records:
+        tip = pd.Timestamp(str(r.get("tip_et"))[:19]) if r.get("tip_et") else None  # New York clock time
+        if tip is not None and now_ny >= tip:
+            r = {**prev.get(r["player_slug"], r), "started": True}
+        out.append(r)
+    return out
+
+
 def main():
     date = pd.Timestamp(sys.argv[1] if len(sys.argv) > 1 else datetime.now(ZoneInfo("America/New_York")).date())
     out = {"date": str(date.date()), "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -38,8 +59,9 @@ def main():
         players["home"] = players["home"].astype(int)  # 1 = the player's team plays at home
         players = players.round({c: 2 for c in ["p_plays", "exp_min", "mean", "model_mean", "q10", "q25", "q50", "q75", "q90"]})
         out["blend_w"] = BLEND_W  # phone re-mixes model_mean with Sorare's live projection at this weight
+        records = freeze_started(players.to_dict("records"), out["date"])
         out.update({"ok": True, "games": int(df["GAME_ID"].nunique()), "injuries": inj_note,
-                    "sorare_projections": len(proj), "players": players.to_dict("records")})
+                    "sorare_projections": len(proj), "players": records})
     (WORK / "tonight.json").write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"tonight.json: {out['date']}, {len(out['players'])} players, ok={out['ok']}")
 
