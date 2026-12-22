@@ -2,7 +2,7 @@ name: Morning refresh
 # New games, injuries, Sorare scores, features, retrained models and tonight's table.
 on:
   schedule:
-    - cron: "30 9 * * *"   # 09:30 UTC = 09:30 Lisbon in winter, 10:30 in summer; all games are final by then
+    - cron: "13 7 * * *"   # 07:13 UTC = 07:13 Lisbon in winter (08:13 in summer) = 02:13 New York; late games end by ~01:30
   workflow_dispatch:
     inputs:
       calibrate:
