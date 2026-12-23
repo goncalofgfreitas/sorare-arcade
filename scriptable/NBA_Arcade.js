@@ -620,6 +620,19 @@ if (dailyPick) {
   }
 }
 
+// chance the daily pick clears: his score reaches both L10 + 7 and 20, drawn from his range like the Arcade chance
+let pickChance = null;
+if (picker && picker.avg10 != null) {
+  const src = picker.q10 != null ? picker : bySlugT.get(picker.player_slug);
+  if (src && src.q10 != null) {
+    const need = Math.max(picker.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
+    const sims = simulatePlayer({ ...src, bonus: 1 }, N_SIMS);
+    let hits = 0;
+    for (const v of sims) if (v >= need) hits++;
+    pickChance = hits / N_SIMS;
+  }
+}
+
 // ---------- Team plan ----------
 const plan = squad && squad.play !== false && tonight.ok && pool.length >= TEAM_SIZE ? teamPlan(pool, squad, tonight, liveInj, liveProj) : null;
 const teamCards = plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
@@ -649,6 +662,7 @@ if (result) {
 }
 if (squad && squad.play != null) lines.push(`Captain's call: ${squad.play ? "PLAY" : "SKIP"} tonight`);
 if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")} · without you ${pct(plan.p0)}`);
+if (picker && pickChance != null) lines.push(`Daily pick chance of clearing: ${pct(pickChance)}`);
 if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
 if (warn) lines.push("⚠ " + warn);
 const info = tonight.ok
@@ -767,7 +781,7 @@ if (config.runsInApp) {
   ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
   <div class="foot">mid = middle score, range = 10%–90% (edition bonus included)<br>${esc(info)}</div>
 </div><div class="page">
-  <div class="chance">Daily pick</div>
+  <div class="chance">Daily pick${pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
   <div class="board">${pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
   ${picker ? (() => {
     const isHome = picker.home !== 0;
