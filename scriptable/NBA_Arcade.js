@@ -172,13 +172,44 @@ function lineupChance(team, target) {
   return { p: hits / N_SIMS, mean: sum / N_SIMS };
 }
 
+let DAILY_TASK_ID = null;
+
+// Change your Daily Picker to another player: his game tonight, a card Sorare accepts for the pick
+// (the free common card), then upsertTaskAppearances. Ids are tried without and with their type prefix.
+async function changeDailyPick(playerSlug) {
+  if (!DAILY_TASK_ID) throw new Error("no Daily Picker task found");
+  const plain = (id) => String(id).split(":").pop();
+  const g = await gql(`query G($s: String!) { anyPlayer(slug: $s) { anyFutureGames(first: 1) { nodes { id } } } }`, { s: playerSlug });
+  const gameId = g?.anyPlayer?.anyFutureGames?.nodes?.[0]?.id;
+  if (!gameId) throw new Error("no upcoming game found for this player");
+  const c = await gql(`query C($id: ID!, $game: ID!, $s: String!) { currentUser { task(id: $id) { ... on DecisivePlayerPickerTask {
+    pickableCards(gameId: $game, playerSlugs: [$s], first: 5) { nodes { slug } } } } } }`,
+    { id: plain(DAILY_TASK_ID), game: plain(gameId), s: playerSlug });
+  const cardSlug = c?.currentUser?.task?.pickableCards?.nodes?.[0]?.slug;
+  if (!cardSlug) throw new Error("Sorare offered no card for this player");
+  const m = `mutation M($input: upsertTaskAppearancesInput!) { upsertTaskAppearances(input: $input) {
+    errors { message } task { ... on DecisivePlayerPickerTask { taskAppearances { anyPlayer { slug displayName } } } } } }`;
+  let lastErr = "";
+  for (const [taskId, gid] of [[plain(DAILY_TASK_ID), plain(gameId)], [DAILY_TASK_ID, gameId]]) {
+    try {
+      const r = (await gql(m, { input: { taskId, taskAppearances: [{ index: 0, cardSlug, gameId: gid }] } })).upsertTaskAppearances;
+      if (r?.errors?.length) { lastErr = r.errors.map((e) => e.message).join("; "); continue; }
+      const now = r?.task?.taskAppearances?.[0]?.anyPlayer;
+      if (now?.slug === playerSlug) return now.displayName;
+      lastErr = "Sorare didn't confirm the change";
+    } catch (e) { lastErr = e.message; }
+  }
+  throw new Error(lastErr || "change refused");
+}
+
 // Your submitted Daily Picker player (Sorare: DecisivePlayerPickerTask), with Sorare's own lock flag
 async function fetchDailyPick() {
   try {
-    const q = `query { currentUser { setPlayTasks(sport: NBA) { ... on DecisivePlayerPickerTask { title
+    const q = `query { currentUser { setPlayTasks(sport: NBA) { ... on DecisivePlayerPickerTask { id title
       taskAppearances { locked status anyPlayer { slug displayName } averageScore(type: LAST_TEN_PLAYED_SO5_AVERAGE_SCORE)
         card { pictureUrl } game { date statusTyped } } } } } }`;
     const tasks = (await gql(q)).currentUser.setPlayTasks || [];
+    DAILY_TASK_ID = tasks.find((t) => t?.id)?.id || null;
     const a = tasks.map((t) => t?.taskAppearances?.[0]).find(Boolean);
     if (!a?.anyPlayer?.slug) return null;
     return { slug: a.anyPlayer.slug, name: a.anyPlayer.displayName, locked: !!a.locked,
@@ -703,6 +734,9 @@ if (config.runsInApp) {
   .call.play { background:rgba(124,252,154,.18); color:#7CFC9A; }
   .call.skip { background:rgba(255,138,138,.18); color:#ff8a8a; }
   .team-note { text-align:center; font-size:12px; color:#cbbff0; margin-top:4px; }
+  .swap { display:block; width:max-content; margin:10px auto 0; padding:9px 18px; border-radius:20px; background:#7CFC9A;
+          color:#160b2c; font-weight:800; font-size:15px; text-decoration:none; text-shadow:none; }
+  .swap.busy { background:#cbbff0; } .swap.err { background:#ff8a8a; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body${warn ? ' class="haswarn"' : ""}>
 <div class="pages" id="pages">${squad ? `<div class="page">
@@ -750,7 +784,9 @@ if (config.runsInApp) {
       <div class="crit">${picker.meets ? `Meets both criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
         : pickLocked ? `Below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
         : `Best available: below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`}</div>
-      ${dailyPick && !pickLocked ? `<div class="crit">${dailyPick.slug === picker.player_slug ? "This is your current pick ✓" : `Your current pick: ${esc(dailyPick.name)}`}</div>` : ""}
+      ${dailyPick && !pickLocked ? `<div class="crit" id="curpick">${dailyPick.slug === picker.player_slug ? "This is your current pick ✓" : `Your current pick: ${esc(dailyPick.name)}`}</div>` : ""}
+      ${DAILY_TASK_ID && !pickLocked && picker.player_slug && dailyPick?.slug !== picker.player_slug
+        ? `<a class="swap" id="swap" href="sorare-action://swap">Change pick to ${esc(picker.name)}</a>` : ""}
       ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
   })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
 </div></div>
@@ -766,6 +802,27 @@ if (config.runsInApp) {
 </script>
 </body></html>`;
   const wv = new WebView();
+  let swapping = false;
+  wv.shouldAllowRequest = (req) => {
+    if (!String(req.url).startsWith("sorare-action://swap")) return true;
+    if (!swapping && picker) {
+      swapping = true;
+      (async () => {
+        const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("swap"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
+        await set("Changing pick…", "busy");
+        try {
+          const name = await changeDailyPick(picker.player_slug);
+          await wv.evaluateJavaScript(`(() => { const b = document.getElementById("swap"); if (b) b.remove();
+            const c = document.getElementById("curpick"); if (c) c.textContent = "This is your current pick ✓"; return 1; })()`).catch(() => {});
+          console.log(`Daily pick changed to ${name}`);
+        } catch (e) {
+          await set(`Couldn't change: ${e.message}`.slice(0, 80), "err");
+          swapping = false;
+        }
+      })();
+    }
+    return false;
+  };
   await wv.loadHTML(html);
   await wv.present(false);
 }
