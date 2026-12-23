@@ -134,15 +134,18 @@ async function fetchBackground() {
 
 async function fetchSubmitted() {
   try {
+    // shared lineup/appearance fields: Arcade players come back as threshold-picker appearances
     const q = `query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep { myLineups {
-      ... on TaskLineup { id taskAppearances { ... on TaskAppearance { index
-        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) }
-        card { ... on NBACard { skinEdition { bonus variantName } pictureUrl } } } } } } } } } }`;
+      ... on TaskLineupInterface { hasLiveGames taskAppearances { index bonus
+        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } } } } } }`;
     const lineups = (await gql(q)).currentUser.setBoard?.myCurrentStep?.myLineups || [];
-    const apps = lineups.map((l) => l.taskAppearances || []).find((a) => a.length) || [];
-    return apps.sort((a, b) => a.index - b.index).map((a) => ({
+    const l = lineups.find((x) => x?.taskAppearances?.length);
+    if (!l) return [];
+    const players = [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({
       slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, stars: a.anyPlayer?.gameplayTierStars,
-      bonus: a.card?.skinEdition?.bonus ?? 1, picture: a.card?.pictureUrl || null }));
+      bonus: a.bonus ?? 1, picture: a.pictureUrl || null }));
+    players.live = !!l.hasLiveGames;
+    return players;
   } catch (e) { console.log("Couldn't read your submitted lineup: " + e.message); return null; }
 }
 
@@ -543,7 +546,7 @@ const subRows = (submitted || []).map((a) => {
   return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture }
     : { name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, missing: true };
 });
-const subLocked = tonight.ok && subRows.some((r) => !r.missing && hasStarted(r));
+const subLocked = tonight.ok && subRows.length > 0 && (!!submitted?.live || subRows.some((r) => !r.missing && hasStarted(r)));
 const { pool, notes } = tonight.ok ? buildPool(cards, tonight, liveInj, liveProj) : { pool: [], notes: [] };
 if (subLocked) {
   // your submitted lineup already has a player in a game under way: show it as it stood before the games
