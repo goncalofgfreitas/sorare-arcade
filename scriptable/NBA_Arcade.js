@@ -236,6 +236,60 @@ async function fetchTonight() {
   return await req.loadJSON();
 }
 
+// Shown on days with no games: one at random
+const PLAYER_FACTS = [
+  "Immanuel Quickley is passionate about drumming and has spoken about how music and rhythm influence his life outside basketball.",
+  "Nikola Jokić once quit a basketball game at halftime to attend a horse race.",
+  "Klay Thompson collects robes.",
+  "Jared McCain took up learning Spanish on Duolingo and started piano lessons while recovering from an injury.",
+  "Stephen Curry shattered a hotel glass table while practising his golf swing indoors.",
+  "Keldon Johnson owns a donkey named El Chapo and two llamas named Bonnie and Clyde.",
+  "Kenneth Lofton Jr. owns more than 30 pairs of Crocs.",
+  "Jordan Goodwin owns over 100 fishing poles.",
+  "Peyton Watson used to play the violin.",
+  "Paolo Banchero played the drums growing up.",
+  "Anthony Edwards owns an English bulldog named Ant Jr.",
+  "Luka Dončić's favourite Britney Spears song is Oops!... I Did It Again.",
+  "Evan Mobley played the saxophone in his elementary school band.",
+  "Rudy Gobert keeps bees and gives their honey to his teammates.",
+  "Jarrett Allen visits rare-book rooms to look at books from the 1400s.",
+  "Damian Lillard releases rap music under the name Dame D.O.L.L.A.",
+  "Giannis Antetokounmpo still flies commercial despite earning hundreds of millions of dollars.",
+  "CJ McCollum bought his own vineyard in Oregon.",
+  "Tyrese Haliburton learned to DJ and livestreamed himself mixing Drake with Tay-K.",
+  "Kelly Oubre Jr. releases rap music under the name t$unami.",
+  "Myles Turner spends hours building Lego structures.",
+  "Xavier Tillman owns an English bulldog named Fat Mama.",
+  "Ochai Agbaji produces music on his laptop.",
+  "Dyson Daniels DJs in his free time.",
+  "Deandre Ayton has reportedly spent entire nights playing video games.",
+  "Grant Williams enjoys bowling.",
+  "Duncan Robinson hosts a podcast called The Long Shot.",
+  "Marvin Bagley III released a mixtape called Don’t Blink.",
+  "Walker Kessler has discussed his love of Waffle House.",
+  "Max Christie is interested in aviation.",
+  "Zeke Nnaji has played the piano since he was in first grade.",
+  "Jeremy Lin founded his own esports organization called J.Storm.",
+  "Serge Ibaka reportedly has 17 siblings.",
+  "Steven Adams is the half-brother of Olympic shot-put champion Valerie Adams.",
+  "Jaylen Brown learned to play the piano as an adult.",
+  "Ben Simmons streams himself playing Call of Duty.",
+  "Devin Booker plays League of Legends.",
+  "LeBron James writes and eats left-handed.",
+  "Matisse Thybulle learned photography from his father.",
+  "Kawhi Leonard once starred in a Wingstop commercial as a pilot.",
+  "Josh Hart is a passionate fan of Arsenal Football Club.",
+  "Zion Williamson grew up watching anime.",
+  "Kyrie Irving has appeared in music videos.",
+  "Ja Morant taught himself how to backflip.",
+  "Brandon Clarke has a recording studio in his house and says making music is his favourite hobby outside basketball.",
+  "Victor Wembanyama visited Shaolin monks in China.",
+  "Russell Westbrook has his own fashion label.",
+  "Jimmy Butler starred in a Fall Out Boy music video.",
+  "DeAndre Jordan adopted a plant-based diet.",
+  "Moses Moody is an avid chess player."
+  ];
+
 // Number of NBA games today (US date), from ESPN's public schedule; null if it can't be read
 async function fetchGamesToday(todayET) {
   try {
@@ -767,11 +821,15 @@ if (config.runsInApp) {
   .swap { display:block; width:max-content; margin:10px auto 0; padding:9px 18px; border-radius:20px; background:#7CFC9A;
           color:#160b2c; font-weight:800; font-size:15px; text-decoration:none; text-shadow:none; }
   .swap.busy { background:#cbbff0; } .swap.err { background:#ff8a8a; }
+  .fact { position:absolute; top:50%; left:24px; right:24px; transform:translateY(-50%); text-align:center;
+          font-size:20px; line-height:1.4; font-weight:600; }
+  .fact-l { font-size:13px; color:#cbbff0; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:10px; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body${warn ? ' class="haswarn"' : ""}>
 <div class="pages" id="pages">${noGames ? `<div class="page">
   <div class="chance lineup">No games for today</div>
   <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
+  <div class="fact"><div class="fact-l">Did you know?</div>${esc(PLAYER_FACTS[Math.floor(Math.random() * PLAYER_FACTS.length)])}</div>
 </div>` : `${squad ? `<div class="page">
   <div class="chance">${squad.play === false ? "Team" : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
   <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${squad.lineups.filter((l) => !l.mine).length} lineups in</div>
