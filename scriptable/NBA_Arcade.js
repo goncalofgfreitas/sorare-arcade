@@ -236,6 +236,19 @@ async function fetchTonight() {
   return await req.loadJSON();
 }
 
+// Number of NBA games today (US date), from ESPN's public schedule; null if it can't be read
+async function fetchGamesToday(todayET) {
+  try {
+    const req = new Request(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${todayET.replace(/-/g, "")}`);
+    req.timeoutInterval = 10;
+    const d = await req.loadJSON();
+    return Array.isArray(d.events) ? d.events.length : null;
+  } catch (e) {
+    console.log("Schedule not readable: " + e.message);
+    return null;
+  }
+}
+
 // ---------- Simulation and optimiser (same method as lineup.py) ----------
 // ---------- Live data: NBA injury report and Sorare's projected scores ----------
 // Your nba-injuries feed (updated every 15 min) -> {normalised name: status}
@@ -542,14 +555,16 @@ HEADERS = {
 };
 
 const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick] = await Promise.all(
-  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick()]);
+const [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday] = await Promise.all(
+  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), fetchGamesToday(todayET0)]);
+const noGames = gamesToday === 0;  // only when the schedule was read and has no games
 
 const lines = [];
 const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 const ageMin = Math.round((Date.now() - new Date(tonight.generated_at_utc).getTime()) / 60000);
 let warn = "";
-if (!tonight.ok) warn = `No ranges for tonight (${tonight.note || "no games?"})`;
+if (noGames) warn = "";
+else if (!tonight.ok) warn = `No ranges for tonight (${tonight.note || "no games?"})`;
 else if (tonight.date !== todayET) warn = `tonight.json is for ${tonight.date}, not ${todayET}: the morning refresh may have failed`;
 else if (ageMin > STALE_AFTER_MIN) warn = `tonight.json is ${ageMin} min old`;
 
@@ -646,6 +661,7 @@ if (missingSub.length) warn = (warn ? warn + " · " : "") + `no pre-game range f
 const title = submittedTeam ? "Pre-game chance" : "Chance of clearing";
 const gamesStarted = tonight.ok ? new Set(tonight.players.filter(hasStarted).map((p) => [p.team, p.opp].sort().join("-"))).size : 0;
 if (tonight.ok && gamesStarted >= (tonight.games || 99) && /min old$/.test(warn)) warn = "";
+if (noGames) lines.push("No games for today");
 lines.push(boardLine);
 const expected = result ? Math.round(result.mean) : null;
 const sign = result ? (expected > target ? ">" : expected < target ? "<" : "=") : "";
@@ -753,7 +769,10 @@ if (config.runsInApp) {
   .swap.busy { background:#cbbff0; } .swap.err { background:#ff8a8a; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
 </style></head><body${warn ? ' class="haswarn"' : ""}>
-<div class="pages" id="pages">${squad ? `<div class="page">
+<div class="pages" id="pages">${noGames ? `<div class="page">
+  <div class="chance lineup">No games for today</div>
+  <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
+</div>` : `${squad ? `<div class="page">
   <div class="chance">${squad.play === false ? "Team" : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
   <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${squad.lineups.filter((l) => !l.mine).length} lineups in</div>
   ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
@@ -803,12 +822,12 @@ if (config.runsInApp) {
         ? `<a class="swap" id="swap" href="sorare-action://swap">Change pick to ${esc(picker.name)}</a>` : ""}
       ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
   })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
-</div></div>
-<div class="dots" id="dots"></div>
+</div>`}</div>
+${noGames ? "" : '<div class="dots" id="dots"></div>'}
 <script>
   const pg = document.getElementById("pages"), dots = document.getElementById("dots");
-  const n = pg.children.length, home = ${squad ? 1 : 0};  // open on the Arcade page
-  const draw = (k) => { dots.innerHTML = Array.from({ length: n }, (_, j) => j === k ? "<b>●</b>" : "●").join(" "); };
+  const n = pg.children.length, home = ${squad && !noGames ? 1 : 0};  // open on the Arcade page
+  const draw = (k) => { if (!dots) return; dots.innerHTML = Array.from({ length: n }, (_, j) => j === k ? "<b>●</b>" : "●").join(" "); };
   const goHome = () => { pg.style.scrollSnapType = "none"; pg.scrollLeft = home * pg.clientWidth; pg.style.scrollSnapType = ""; draw(home); };
   goHome();
   window.addEventListener("load", goHome);
@@ -840,5 +859,5 @@ if (config.runsInApp) {
   await wv.loadHTML(html);
   await wv.present(false);
 }
-Script.setShortcutOutput(lines.join("\n"));
+Script.setShortcutOutput((noGames ? ["No games for today", boardLine.replace(" · lineup already set", "")] : lines).join("\n"));
 Script.complete();
