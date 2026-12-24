@@ -238,7 +238,7 @@ async function fetchTonight() {
 
 // Shown on days with no games: one at random
 const PLAYER_FACTS = [
-  "Immanuel Quickley is passionate about drumming and has spoken about how music and rhythm influence his life outside basketball.",
+  "Immanuel Quickley is passionate about drumming.",
   "Nikola Jokić once quit a basketball game at halftime to attend a horse race.",
   "Klay Thompson collects robes.",
   "Jared McCain took up learning Spanish on Duolingo and started piano lessons while recovering from an injury.",
