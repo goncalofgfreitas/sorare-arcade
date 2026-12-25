@@ -80,6 +80,7 @@ query MyNBACards($after: String) {
     cards(first: 100, after: $after, sport: NBA) {
       nodes {
         ... on NBACard {
+          slug
           anyPlayer {
             slug
             displayName
@@ -176,6 +177,39 @@ let DAILY_TASK_ID = null;
 
 // Change your Daily Picker to another player: his game tonight, a card Sorare accepts for the pick
 // (the free common card), then upsertTaskAppearances. Ids are tried without and with their type prefix.
+// Submit (or replace) your Team-mode lineup: one appearance per card, each with the player's next game
+async function submitSquadLineup(stepId, lineupId, players) {
+  if (!stepId) throw new Error("no Team step found");
+  const plain = (id) => String(id).split(":").pop();
+  const games = await Promise.all(players.map(async (p) => {
+    const g = await gql(`query G($s: String!) { anyPlayer(slug: $s) { anyFutureGames(first: 1) { nodes { id } } } }`, { s: p.player_slug });
+    return g?.anyPlayer?.anyFutureGames?.nodes?.[0]?.id || null;
+  }));
+  if (players.some((p) => !p.card_slug)) throw new Error("card ids missing");
+  const m = `mutation M($input: upsertStepLineupInput!) { upsertStepLineup(input: $input) {
+    errors { message } lineup { ... on TaskLineupInterface { id taskAppearances { anyPlayer { slug } } } } } }`;
+  const want = players.map((p) => p.player_slug).sort().join(",");
+  let lastErr = "";
+  const stepIds = [...new Set([stepId, plain(stepId)])];
+  for (const sid of stepIds) for (const gv of ["plain", "full", "none"]) {
+    const appearances = players.map((p, i) => {
+      const a = { index: i, cardSlug: p.card_slug };
+      if (gv !== "none" && games[i]) a.gameId = gv === "plain" ? plain(games[i]) : games[i];
+      return a;
+    });
+    const input = { stepId: sid, appearances };
+    if (lineupId) input.lineupId = lineupId;
+    try {
+      const r = (await gql(m, { input })).upsertStepLineup;
+      if (r?.errors?.length) { lastErr = r.errors.map((e) => e.message).join("; "); continue; }
+      const got = (r?.lineup?.taskAppearances || []).map((a) => a.anyPlayer?.slug).sort().join(",");
+      if (got === want) return r.lineup.id;
+      lastErr = "Sorare didn't confirm the lineup";
+    } catch (e) { lastErr = e.message; }
+  }
+  throw new Error(lastErr || "lineup refused");
+}
+
 async function changeDailyPick(playerSlug) {
   if (!DAILY_TASK_ID) throw new Error("no Daily Picker task found");
   const plain = (id) => String(id).split(":").pop();
@@ -462,7 +496,8 @@ function correctedChance(p, target, cal) {
 async function fetchSquad() {
   try {
     const q = `query { currentUser { slug squad(sport: NBA) { playsCurrentMatchday captain { slug nickname } }
-      setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { level target state
+      setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { id level target state
+      myLineups { ... on TaskLineupInterface { id } }
       ... on SquadStep { squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
         user { slug nickname } taskAppearances { index bonus anyPlayer { slug displayName } } } } } } } } } }`;
     const d = (await gql(q)).currentUser;
@@ -472,6 +507,7 @@ async function fetchSquad() {
       .map((l) => ({ user: l.user?.nickname || "?", mine: l.user?.slug === d.slug,
         players: l.taskAppearances.map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, bonus: a.bonus ?? 1 })) }));
     return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, lineups,
+      stepId: st.id, myLineupId: (st.myLineups || []).find((l) => l?.id)?.id || null,
       play: d.squad?.playsCurrentMatchday ?? null, captain: d.squad?.captain?.nickname || null,
       iAmCaptain: !!d.squad?.captain?.slug && d.squad.captain.slug === d.slug };
   } catch (e) { console.log("Squad not available: " + e.message); return null; }
@@ -591,7 +627,7 @@ function buildPool(cards, tonight, liveInj, liveProj) {
     const proj = liveProj?.get(a.slug);
     if (proj != null && t.model_mean != null) shift = w * t.model_mean + (1 - w) * proj - t.mean;
     const row = { ...t, injury, mean: t.mean + shift, q10: t.q10 + shift, q25: t.q25 + shift, q50: t.q50 + shift,
-      q75: t.q75 + shift, q90: t.q90 + shift, name: a.displayName, picture: c.pictureUrl || null, avg10: a.averageScore ?? null, proj: proj ?? null, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
+      q75: t.q75 + shift, q90: t.q90 + shift, name: a.displayName, card_slug: c.slug || null, picture: c.pictureUrl || null, avg10: a.averageScore ?? null, proj: proj ?? null, stars: a.gameplayTierStars, bonus, edition: c.skinEdition.variantName || "" };
     const cur = best.get(a.slug);
     if (!cur || bonus > cur.bonus) best.set(a.slug, row);
   }
@@ -704,6 +740,12 @@ if (picker && picker.avg10 != null) {
 
 // ---------- Team plan ----------
 const plan = squad && squad.play !== false && tonight.ok && pool.length >= TEAM_SIZE ? teamPlan(pool, squad, tonight, liveInj, liveProj) : null;
+const myTeamLineup = squad?.lineups.find((l) => l.mine) || null;
+const myTeamStarted = !!myTeamLineup && myTeamLineup.players.some((pl) => { const t = bySlugT.get(pl.slug); return t && hasStarted(t); });
+const suggestedSlugs = plan?.best ? plan.best.team.map((i) => pool[i].player_slug).sort().join(",") : "";
+const myTeamSlugs = myTeamLineup ? myTeamLineup.players.map((pl) => pl.slug).sort().join(",") : "";
+const teamSame = !!myTeamLineup && myTeamSlugs === suggestedSlugs;
+const showTeamSubmit = squad?.play === true && !!plan?.best && !myTeamStarted && !teamSame && !!squad.stepId;
 const teamCards = plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 
 // ---------- Output ----------
@@ -731,7 +773,7 @@ if (result) {
   lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
 }
 if (squad && squad.play != null) lines.push(`Captain's call: ${squad.play ? "PLAY" : "SKIP"} tonight`);
-if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")} · without you ${pct(plan.p0)}`);
+if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")}`);
 if (picker && pickChance != null) lines.push(`Daily pick chance of clearing: ${pct(pickChance)}`);
 if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
 if (warn) lines.push("⚠ " + warn);
@@ -825,7 +867,11 @@ if (config.runsInApp) {
           font-size:20px; line-height:1.4; font-weight:600; }
   .fact-l { font-size:13px; color:#cbbff0; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:10px; }
   .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
-</style></head><body${warn ? ' class="haswarn"' : ""}>
+</style></head><body${warn ? ' class="haswarn"' : ""}${(() => {
+  // each row with an injury line is taller: shrink the cards so the footer stays clear of the dots
+  const injRows = rows.filter((r) => r.some((p) => p.injury && p.injury !== "None")).length;
+  return injRows ? ` style="--cw: min(31vw, 124px, calc((100vh - ${(warn ? 416 : 388) + 22 * injRows}px) * 0.31))"` : "";
+})()}>
 <div class="pages" id="pages">${noGames ? `<div class="page">
   <div class="chance lineup">No games for today</div>
   <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
@@ -841,7 +887,9 @@ if (config.runsInApp) {
       <div class="s" style="color:${te > squad.target ? "#7CFC9A" : "#ff8a8a"}">${ts}</div>
       <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
     <div class="row sm">${teamCards.map(card).join("")}</div>
-    <div class="team-note">your lineup expected ${Math.round(plan.best.mean)} · without you ${pct(plan.p0)} → with it ${pct(plan.best.p)}${plan.pMine != null ? ` · your submitted lineup: ${pct(plan.pMine)}` : ""}</div>
+    <div class="team-note">your lineup expected ${Math.round(plan.best.mean)}</div>
+    ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your lineup is locked · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
+    ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     <div class="mates">${plan.others.map((o) => `<div class="mate${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}</span>
       <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`;
   })()
@@ -894,7 +942,27 @@ ${noGames ? "" : '<div class="dots" id="dots"></div>'}
 </body></html>`;
   const wv = new WebView();
   let swapping = false;
+  let submittingTeam = false;
   wv.shouldAllowRequest = (req) => {
+    if (String(req.url).startsWith("sorare-action://team")) {
+      if (!submittingTeam && showTeamSubmit) {
+        submittingTeam = true;
+        (async () => {
+          const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
+          await set("Submitting…", "busy");
+          try {
+            await submitSquadLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => pool[i]));
+            await wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) b.remove();
+              const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓"; return 1; })()`).catch(() => {});
+            console.log("Team lineup submitted");
+          } catch (e) {
+            await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
+            submittingTeam = false;
+          }
+        })();
+      }
+      return false;
+    }
     if (!String(req.url).startsWith("sorare-action://swap")) return true;
     if (!swapping && picker) {
       swapping = true;
