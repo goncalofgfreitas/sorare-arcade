@@ -275,10 +275,28 @@ async function fetchBoard() {
   }
 }
 
+// tonight.json from GitHub. raw.githubusercontent.com can answer "429 too many requests" for a while
+// (busy shared networks): try it, wait and try once more, then GitHub's file API, then give up softly.
+const TONIGHT_API = "https://api.github.com/repos/goncalofgfreitas/sorare-arcade/contents/tonight.json?ref=data";
 async function fetchTonight() {
-  const req = new Request(`${TONIGHT_URL}?t=${Date.now()}`);
-  req.timeoutInterval = 15;
-  return await loadJson(req, "Tonight's ranges (GitHub)");
+  const tries = [
+    () => new Request(TONIGHT_URL),
+    () => new Request(TONIGHT_URL),
+    () => { const r = new Request(TONIGHT_API); r.headers = { "Accept": "application/vnd.github.raw+json" }; return r; },
+  ];
+  let last = "";
+  for (let i = 0; i < tries.length; i++) {
+    if (i === 1) await new Promise((res) => { const t = new Timer(); t.timeInterval = 1500; t.schedule(res); });
+    const req = tries[i]();
+    req.timeoutInterval = 15;
+    try {
+      const d = await loadJson(req, "Tonight's ranges (GitHub)");
+      if (d && Array.isArray(d.players)) return d;
+      last = "Tonight's ranges (GitHub): file not in the expected shape";
+    } catch (e) { last = e.message; console.log(last); }
+  }
+  return { ok: false, note: `GitHub is not answering right now, try again in a few minutes: ${last.replace(/^Tonight's ranges \(GitHub\): /, "")}`.slice(0, 160),
+    players: [], targets: [150, 180, 210, 230, 260, 290], calibration: null };
 }
 
 // Shown on days with no games: one at random
@@ -354,7 +372,7 @@ async function fetchGamesToday(todayET) {
 const STATUS_CASE = { OUT: "Out", DOUBTFUL: "Doubtful", QUESTIONABLE: "Questionable", PROBABLE: "Probable", AVAILABLE: "Available" };
 async function fetchInjuries(todayET) {
   try {
-    const req = new Request(`${INJURY_URL}?t=${Date.now()}`);
+    const req = new Request(INJURY_URL);
     req.timeoutInterval = 10;
     const d = await loadJson(req, "Live data");
     if (!d?.ok || d.date_et !== todayET || !d.players) return null;
