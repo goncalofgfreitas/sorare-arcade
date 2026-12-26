@@ -929,7 +929,7 @@ if (config.runsInApp) {
     ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
     ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true }]
-      .sort((x, y) => (y.mean ?? 0) - (x.mean ?? 0)).map((o) => `<div class="mate${o.me ? " me" : ""}${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}${o.me && !teamLocked && !teamSame ? " · suggested" : ""}</span>
+      .sort((x, y) => Math.round(y.mean ?? 0) - Math.round(x.mean ?? 0) || (y.counts ?? 0) - (x.counts ?? 0)).map((o) => `<div class="mate${o.me ? " me" : ""}${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}${o.me && !teamLocked && !teamSame ? " · suggested" : ""}</span>
       <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`;
   })()
     : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
