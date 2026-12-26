@@ -1,0 +1,5 @@
+set,rows,n,model,last10,blend,in_Q10_Q90,in_Q25_Q75,sorare_proj
+valid 2025-26,all usable players,27694,7.908,8.596,8.401,0.795,0.496,
+valid 2025-26,where Sorare has a projection,24183,8.323,9.04,8.848,0.805,0.51,8.426
+test 2026-27,all usable players,9755,7.777,8.39,8.19,0.793,0.489,
+test 2026-27,where Sorare has a projection,8820,8.085,8.669,8.498,0.804,0.5,8.182

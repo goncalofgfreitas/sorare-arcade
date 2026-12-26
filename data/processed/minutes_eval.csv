@@ -1,0 +1,5 @@
+set,players,n,model,MIN_L5,MIN_L10,MIN_EWM,model_if_played
+valid 2025-26,all dressed,34406,4.84,5.77,5.98,5.75,4.68
+valid 2025-26,usable (not Q/D/O),32385,4.84,5.46,5.61,5.39,4.68
+test 2026-27,all dressed,11853,4.73,5.49,5.76,5.5,4.48
+test 2026-27,usable (not Q/D/O),11401,4.71,5.33,5.58,5.33,4.49
