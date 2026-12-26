@@ -19,6 +19,16 @@ async function getBcrypt() {
   return globalThis.dcodeIO.bcrypt;
 }
 
+// Read a JSON answer; if the server sends something else (a web page, a block), say which step and what came back
+async function loadJson(req, what) {
+  const text = await req.loadString();
+  try { return JSON.parse(text); } catch (e) {
+    const code = req.response?.statusCode;
+    const snippet = String(text || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    throw new Error(`${what}: unexpected answer${code ? ` (HTTP ${code})` : ""}${snippet ? `: ${snippet}` : ""}`);
+  }
+}
+
 const get = (k) => (Keychain.contains(k) ? Keychain.get(k) : "");
 
 async function message(title, text) {
@@ -39,7 +49,7 @@ async function signIn(apiKey, input) {
       otpSessionChallenge errors { message } } }`,
     variables: { input },
   });
-  const res = await req.loadJSON();
+  const res = await loadJson(req, "Sorare sign-in");
   if (res?.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
   return res?.data?.signIn;
 }
@@ -66,7 +76,7 @@ if (!email || !password || !apiKey) {
 try {
   // 2. Sign in once with these details
   const saltRes = new Request(`https://api.sorare.com/api/v1/users/${encodeURIComponent(email)}`);
-  const saltData = await saltRes.loadJSON();
+  const saltData = await loadJson(saltRes, "Sorare account lookup");
   if (!saltData?.salt) throw new Error("Sorare doesn't know this email");
   const hashed = (await getBcrypt()).hashSync(password, saltData.salt);
   let r = await signIn(apiKey, { email, password: hashed });

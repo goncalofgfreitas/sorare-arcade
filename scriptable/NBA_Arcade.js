@@ -26,6 +26,16 @@ const MIN_PROJECTED = 20;       // ... and the projection must be above this
 const INJURY_URL = "https://raw.githubusercontent.com/goncalofgfreitas/nba-injuries/main/injuries.json";
 
 // ---------- Auth (same as NBA2) ----------
+// Read a JSON answer; if the server sends something else (a web page, a block), say which step and what came back
+async function loadJson(req, what) {
+  const text = await req.loadString();
+  try { return JSON.parse(text); } catch (e) {
+    const code = req.response?.statusCode;
+    const snippet = String(text || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    throw new Error(`${what}: unexpected answer${code ? ` (HTTP ${code})` : ""}${snippet ? `: ${snippet}` : ""}`);
+  }
+}
+
 async function getBcrypt() {
   if (globalThis.dcodeIO && globalThis.dcodeIO.bcrypt) return globalThis.dcodeIO.bcrypt;
   const src = await new Request("https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js").loadString();
@@ -44,7 +54,8 @@ async function getToken() {
   const email = Keychain.get("sorare_email");
   const password = Keychain.get("sorare_password");
   const apiKey = Keychain.get("sorare_api_key");
-  const saltData = await new Request(`https://api.sorare.com/api/v1/users/${email}`).loadJSON();
+  const saltData = await loadJson(new Request(`https://api.sorare.com/api/v1/users/${encodeURIComponent(email)}`), "Sorare account lookup");
+  if (!saltData?.salt) throw new Error("Sorare doesn't know the saved email");
   const bcrypt = await getBcrypt();
   const hashed = bcrypt.hashSync(password, saltData.salt);
   const req = new Request(API_URL);
@@ -55,7 +66,7 @@ async function getToken() {
       currentUser { slug } jwtToken(aud: "${AUD}") { token expiredAt } errors { message } } }`,
     variables: { input: { email, password: hashed } },
   });
-  const res = await req.loadJSON();
+  const res = await loadJson(req, "Sorare sign-in");
   const jwt = res?.data?.signIn?.jwtToken;
   if (!jwt) throw new Error("Sign-in failed: " + JSON.stringify(res?.data?.signIn?.errors || res));
   Keychain.set("sorare_jwt", JSON.stringify(jwt));
@@ -68,7 +79,7 @@ async function gql(query, variables) {
   req.method = "POST";
   req.headers = HEADERS;
   req.body = JSON.stringify({ query, variables: variables || {} });
-  const res = await req.loadJSON();
+  const res = await loadJson(req, "Sorare");
   if (res.errors) throw new Error(JSON.stringify(res.errors));
   return res.data;
 }
@@ -267,7 +278,7 @@ async function fetchBoard() {
 async function fetchTonight() {
   const req = new Request(`${TONIGHT_URL}?t=${Date.now()}`);
   req.timeoutInterval = 15;
-  return await req.loadJSON();
+  return await loadJson(req, "Tonight's ranges (GitHub)");
 }
 
 // Shown on days with no games: one at random
@@ -329,7 +340,7 @@ async function fetchGamesToday(todayET) {
   try {
     const req = new Request(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${todayET.replace(/-/g, "")}`);
     req.timeoutInterval = 10;
-    const d = await req.loadJSON();
+    const d = await loadJson(req, "Live data");
     return Array.isArray(d.events) ? d.events.length : null;
   } catch (e) {
     console.log("Schedule not readable: " + e.message);
@@ -345,7 +356,7 @@ async function fetchInjuries(todayET) {
   try {
     const req = new Request(`${INJURY_URL}?t=${Date.now()}`);
     req.timeoutInterval = 10;
-    const d = await req.loadJSON();
+    const d = await loadJson(req, "Live data");
     if (!d?.ok || d.date_et !== todayET || !d.players) return null;
     const map = new Map();
     for (const [name, st] of Object.entries(d.players)) map.set(normName(name), STATUS_CASE[String(st).toUpperCase()] || String(st));
@@ -667,7 +678,20 @@ function buildPool(cards, tonight, liveInj, liveProj) {
 
 // ---------- Main ----------
 const t0 = Date.now();
-const token = await getToken();
+const missing = ["sorare_email", "sorare_password", "sorare_api_key"].filter((k) => !Keychain.contains(k));
+let token = null;
+try {
+  if (missing.length) throw new Error("No Sorare details saved on this phone yet.");
+  token = await getToken();
+} catch (e) {
+  const a = new Alert();
+  a.title = "Couldn't sign in to Sorare";
+  a.message = `${e.message}\n\nRun NBA Arcade Setup (once on a new phone, or again after a password, API key or two-factor change), then run this again.`;
+  a.addAction("OK");
+  await a.presentAlert();
+  Script.complete();
+  return;
+}
 HEADERS = {
   "Content-Type": "application/json",
   "APIKEY": Keychain.get("sorare_api_key"),
