@@ -495,9 +495,10 @@ function correctedChance(p, target, cal) {
 // ---------- Team mode (Sorare "squad"): the top 3 lineups of the squad count ----------
 async function fetchSquad() {
   try {
-    const q = `query { currentUser { slug squad(sport: NBA) { playsCurrentMatchday captain { slug nickname } }
+    const q = `query { currentUser { slug nickname squad(sport: NBA) { playsCurrentMatchday captain { slug nickname } }
       setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { id level target state
-      myLineups { ... on TaskLineupInterface { id } }
+      myLineups { ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus
+        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } }
       ... on SquadStep { squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
         user { slug nickname } taskAppearances { index bonus anyPlayer { slug displayName } } } } } } } } } }`;
     const d = (await gql(q)).currentUser;
@@ -507,7 +508,16 @@ async function fetchSquad() {
       .map((l) => ({ user: l.user?.nickname || "?", mine: l.user?.slug === d.slug,
         players: l.taskAppearances.map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, bonus: a.bonus ?? 1 })) }));
     return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, lineups,
-      stepId: st.id, myLineupId: (st.myLineups || []).find((l) => l?.id)?.id || null,
+      stepId: st.id, myLineupId: (st.myLineups || []).find((l) => l?.id)?.id || null, me: d.nickname || "You",
+      mySub: (() => {
+        const l = (st.myLineups || []).find((x) => x?.taskAppearances?.length);
+        if (!l) return null;
+        const players = [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({
+          slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, stars: a.anyPlayer?.gameplayTierStars,
+          bonus: a.bonus ?? 1, picture: a.pictureUrl || null }));
+        players.live = !!l.hasLiveGames;
+        return players;
+      })(),
       play: d.squad?.playsCurrentMatchday ?? null, captain: d.squad?.captain?.nickname || null,
       iAmCaptain: !!d.squad?.captain?.slug && d.squad.captain.slug === d.slug };
   } catch (e) { console.log("Squad not available: " + e.message); return null; }
@@ -515,7 +525,7 @@ async function fetchSquad() {
 
 // Best lineup for the squad: highest chance that the squad's top 3 lineups reach the step target.
 // Every player is simulated once and shared, so a player in two lineups moves in both.
-function teamPlan(pool, squad, tonight, liveInj, liveProj) {
+function teamPlan(pool, squad, tonight, liveInj, liveProj, fixed = null) {
   const w = tonight.blend_w ?? 0.6, T = squad.target, N = N_SIMS;
   const bySlug = new Map(tonight.players.map((p) => [p.player_slug, p]));
   const raw = new Map();  // slug -> simulated scores without edition bonus
@@ -528,6 +538,7 @@ function teamPlan(pool, squad, tonight, liveInj, liveProj) {
   const liveRow = (slug) => {
     const t = bySlug.get(slug);
     if (!t) return null;
+    if (hasStarted(t)) return t;  // game under way: its range as it stood before tip-off
     const inj = liveInj ? (liveInj.get(normName(t.name)) || "None") : t.injury;
     if (inj === "Out" || inj === "Doubtful") return null;
     const proj = liveProj?.get(slug);
@@ -573,7 +584,17 @@ function teamPlan(pool, squad, tonight, liveInj, liveProj) {
     }
   }
   let best = null;
-  for (const team of found.values()) {
+  if (fixed) {
+    // your lineup is locked: score it as submitted, with each player's pre-game range
+    const M = new Float64Array(N);
+    for (const r of fixed) {
+      if (r.missing) continue;
+      const sim = simulatePlayer({ ...r, bonus: 1 }, N);
+      for (let i = 0; i < N; i++) M[i] += sim[i] * r.bonus;
+    }
+    best = { team: null, p: chanceWith(M), mean: M.reduce((a, b) => a + b, 0) / N, M };
+  }
+  if (!fixed) for (const team of found.values()) {
     const M = new Float64Array(N);
     for (const j of team) { const s = raw.get(pool[j].player_slug); for (let i = 0; i < N; i++) M[i] += s[i] * pool[j].bonus; }
     const p = chanceWith(M);
@@ -597,6 +618,16 @@ function teamPlan(pool, squad, tonight, liveInj, liveProj) {
     }
     o.counts = c / N;
     o.mean = o.tot.reduce((a, b) => a + b, 0) / N;
+  }
+  // your own lineup: how often it is among the counted 3
+  if (best) {
+    let c = 0;
+    for (let i = 0; i < N; i++) {
+      let above = 0;
+      for (const q of others) if (q.tot[i] > best.M[i]) above++;
+      if (above < 3) c++;
+    }
+    best.counts = c / N;
   }
   const minePosted = squad.lineups.find((l) => l.mine);
   const pMine = minePosted ? chanceWith(lineupTotal(minePosted.players)) : null;
@@ -739,14 +770,21 @@ if (picker && picker.avg10 != null) {
 }
 
 // ---------- Team plan ----------
-const plan = squad && squad.play !== false && tonight.ok && pool.length >= TEAM_SIZE ? teamPlan(pool, squad, tonight, liveInj, liveProj) : null;
-const myTeamLineup = squad?.lineups.find((l) => l.mine) || null;
-const myTeamStarted = !!myTeamLineup && myTeamLineup.players.some((pl) => { const t = bySlugT.get(pl.slug); return t && hasStarted(t); });
-const suggestedSlugs = plan?.best ? plan.best.team.map((i) => pool[i].player_slug).sort().join(",") : "";
+const myTeamLineup = squad?.lineups.find((l) => l.mine) || (squad?.mySub ? { user: squad.me, mine: true, players: squad.mySub } : null);
+const myTeamRows = (squad?.mySub || []).map((a) => {
+  const t = bySlugT.get(a.slug);
+  return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture }
+    : { name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, missing: true };
+});
+const myTeamStarted = !!myTeamLineup && (!!squad?.mySub?.live || myTeamLineup.players.some((pl) => { const t = bySlugT.get(pl.slug); return t && hasStarted(t); }));
+const teamLocked = myTeamStarted && myTeamRows.some((r) => !r.missing);
+const plan = squad && squad.play !== false && tonight.ok && (teamLocked || pool.length >= TEAM_SIZE)
+  ? teamPlan(pool, squad, tonight, liveInj, liveProj, teamLocked ? myTeamRows : null) : null;
+const suggestedSlugs = plan?.best?.team ? plan.best.team.map((i) => pool[i].player_slug).sort().join(",") : "";
 const myTeamSlugs = myTeamLineup ? myTeamLineup.players.map((pl) => pl.slug).sort().join(",") : "";
 const teamSame = !!myTeamLineup && myTeamSlugs === suggestedSlugs;
-const showTeamSubmit = squad?.play === true && !!plan?.best && !myTeamStarted && !teamSame && !!squad.stepId;
-const teamCards = plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
+const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
+const teamCards = teamLocked ? myTeamRows : plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 
 // ---------- Output ----------
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -856,6 +894,7 @@ if (config.runsInApp) {
   .mate { display:flex; justify-content:space-between; padding:4px 8px; border-radius:8px; background:rgba(20,12,40,.6); margin-bottom:3px; }
   .mate .who { font-weight:700; } .mate .num { color:#cbbff0; }
   .mate.out { opacity:.55; }
+  .mate.me { box-shadow: inset 0 0 0 1.5px #7CFC9A; }
   .call { text-align:center; margin:2px auto 4px; font-size:14px; font-weight:800; padding:4px 12px; border-radius:14px; width:max-content; }
   .call.play { background:rgba(124,252,154,.18); color:#7CFC9A; }
   .call.skip { background:rgba(255,138,138,.18); color:#ff8a8a; }
@@ -887,10 +926,10 @@ if (config.runsInApp) {
       <div class="s" style="color:${te > squad.target ? "#7CFC9A" : "#ff8a8a"}">${ts}</div>
       <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
     <div class="row sm">${teamCards.map(card).join("")}</div>
-    <div class="team-note">your lineup expected ${Math.round(plan.best.mean)}</div>
-    ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your lineup is locked · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
+    ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
     ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
-    <div class="mates">${plan.others.map((o) => `<div class="mate${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}</span>
+    <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true }]
+      .sort((x, y) => (y.mean ?? 0) - (x.mean ?? 0)).map((o) => `<div class="mate${o.me ? " me" : ""}${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}${o.me && !teamLocked && !teamSame ? " · suggested" : ""}</span>
       <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`;
   })()
     : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
