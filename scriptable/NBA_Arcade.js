@@ -929,7 +929,7 @@ if (config.runsInApp) {
     ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
     ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true }]
-      .sort((x, y) => Math.round(y.mean ?? 0) - Math.round(x.mean ?? 0) || (y.counts ?? 0) - (x.counts ?? 0)).map((o) => `<div class="mate${o.me ? " me" : ""}${o.counts < 0.5 ? " out" : ""}"><span class="who">${esc(o.user)}${o.me && !teamLocked && !teamSame ? " · suggested" : ""}</span>
+      .sort((x, y) => Math.round(y.mean ?? 0) - Math.round(x.mean ?? 0) || (y.counts ?? 0) - (x.counts ?? 0)).map((o) => `<div class="mate${o.me ? " me" : ""}${o.counts < 0.5 ? " out" : ""}"><span class="who"${o.me ? ' id="mewho"' : ""}>${esc(o.user)}${o.me && !teamLocked && !teamSame ? " · suggested" : ""}</span>
       <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`;
   })()
     : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
@@ -992,7 +992,8 @@ ${noGames ? "" : '<div class="dots" id="dots"></div>'}
           try {
             await submitSquadLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => pool[i]));
             await wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) b.remove();
-              const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓"; return 1; })()`).catch(() => {});
+              const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓";
+              const w = document.getElementById("mewho"); if (w) w.textContent = ${JSON.stringify(squad.me)}; return 1; })()`).catch(() => {});
             console.log("Team lineup submitted");
           } catch (e) {
             await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
