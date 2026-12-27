@@ -980,8 +980,8 @@ async function run(startPage, existingWv) {
         : { player_slug: pl.slug, name: pl.name, stars: pl.stars ?? null, bonus: pl.bonus, picture: pl.picture, lv: pl.live, missing: true };
     });
     const mateRow = (o, k, num, top = false, suffix = "") => {
-      const canOpen = !o.me && o.players?.length;
-      return `<div class="mate${o.me ? " me" : ""}${top ? " top" : ""}${!top && o.counts < 0.5 ? " out" : ""}"${canOpen ? ` onclick="tog(${k})"` : ""}>
+      const canOpen = o.players?.length;
+      return `<div class="mate${o.me ? " me" : ""}${top ? " top" : ""}"${canOpen ? ` onclick="tog(${k})"` : ""}>
           <span class="who"${o.me ? ' id="mewho"' : ""}>${esc(o.user)}${suffix}</span><span class="num">${num}</span></div>
         ${canOpen ? `<div class="mate-team" id="mt${k}"><div class="row sm">${mateCards(o.players).map(card).join("")}</div></div>` : ""}`;
     };
@@ -1118,7 +1118,7 @@ async function run(startPage, existingWv) {
     ${teamLive ? `${liveHead(teamLive.now, teamLive.mean, squad.target, "now (top 3)")}
       <div class="row sm">${teamCards.map(card).join("")}</div>
       <div class="mates">${[...teamLive.all].sort((x, y) => y.now - x.now || y.counts - x.counts).map((o, k) => mateRow(o, k,
-        `now ${Math.round(o.now)} → ${Math.round(o.mean)} · counts ${pct(o.counts)}`, o.topNow)).join("")}</div>`
+        `now ${Math.round(o.now)} → ${Math.round(o.mean)}`, o.topNow)).join("")}</div>`
     : plan?.best ? (() => {
       const te = Math.round(plan.best.teamMean), ts = te > squad.target ? ">" : te < squad.target ? "<" : "=";
       return `<div class="cmp">
@@ -1128,13 +1128,14 @@ async function run(startPage, existingWv) {
       <div class="row sm">${teamCards.map(card).join("")}</div>
       ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
       ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
-      <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true }]
+      <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true,
+          players: teamCards.map((r) => ({ slug: r.player_slug, name: r.name, stars: r.stars, bonus: r.bonus, picture: r.picture, live: r.lv })) }]
         .sort((x, y) => Math.round(y.mean ?? 0) - Math.round(x.mean ?? 0) || (y.counts ?? 0) - (x.counts ?? 0))
-        .map((o, k) => mateRow(o, k, `expected ${Math.round(o.mean)} · counts ${pct(o.counts)}`, false,
+        .map((o, k) => mateRow(o, k, `expected ${Math.round(o.mean)}`, false,
           o.me && !teamLocked && !teamSame ? " · suggested" : "")).join("")}</div>`;
     })()
       : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
-    ${squad.play === false ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}counts = how often that lineup is among the squad's top 3 · tap a name to see the lineup · simulated chance (no correction yet)</div>`}
+    ${squad.play === false ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
   </div>` : ""}<div class="page">
     <div class="chance lineup">${arcadeLive ? `Live · chance ${pct(arcadeLive.p)}` : result ? `${title}: ${pct(chance)}` : "No lineup"}</div>
     <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
