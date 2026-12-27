@@ -1128,11 +1128,12 @@ async function run(startPage, existingWv) {
       <div class="row sm">${teamCards.map(card).join("")}</div>
       ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
       ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
-      <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true,
-          players: teamCards.map((r) => ({ slug: r.player_slug, name: r.name, stars: r.stars, bonus: r.bonus, picture: r.picture, live: r.lv })) }]
+      <div class="mates">${[...plan.others, ...(myTeamRows.length ? [{ user: squad.me, me: true, counts: 0,
+          // your row: the lineup you have set (not the suggestion above), expected from each card's pre-game average
+          mean: myTeamRows.reduce((a, r) => a + (r.missing ? 0 : r.mean * r.bonus), 0),
+          players: squad.mySub }] : [])]
         .sort((x, y) => Math.round(y.mean ?? 0) - Math.round(x.mean ?? 0) || (y.counts ?? 0) - (x.counts ?? 0))
-        .map((o, k) => mateRow(o, k, `expected ${Math.round(o.mean)}`, false,
-          o.me && !teamLocked && !teamSame ? " · suggested" : "")).join("")}</div>`;
+        .map((o, k) => mateRow(o, k, `expected ${Math.round(o.mean)}`)).join("")}</div>`;
     })()
       : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
     ${squad.play === false ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
@@ -1234,9 +1235,9 @@ async function run(startPage, existingWv) {
             try {
               await submitSquadLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => pool[i]));
               await wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) b.remove();
-                const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓";
-                const w = document.getElementById("mewho"); if (w) w.textContent = ${JSON.stringify(squad.me)}; return 1; })()`).catch(() => {});
+                const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓"; return 1; })()`).catch(() => {});
               console.log("Team lineup submitted");
+              await run(0, wv).catch((e) => console.log("Reload after submit failed: " + e.message));
             } catch (e) {
               await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
               submittingTeam = false;
