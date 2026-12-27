@@ -160,10 +160,12 @@ function parseLive(a) {
   if (!a || a.score === undefined) return null;
   const g = a.game || {}, st = a.playerGameScore?.anyPlayerGameStats || {};
   const gs = g.statusTyped || null, ss = a.scoreStatus || null;
+  // the game's own status decides (a player's scoreStatus can read FINAL while his game is still on)
   let state = "pre";
-  if (ss === "DID_NOT_PLAY") state = "dnp";
-  else if (gs === "played" || ss === "FINAL" || ss === "REVIEWING") state = "final";
-  else if (gs === "playing" || gs === "suspended") state = "live";
+  if (gs === "playing" || gs === "suspended") state = "live";
+  else if (gs === "played") state = ss === "DID_NOT_PLAY" ? "dnp" : "final";
+  else if (!gs && (ss === "FINAL" || ss === "REVIEWING")) state = "final";
+  if (a.anyPlayer?.displayName) console.log(`live: ${a.anyPlayer.displayName} game=${gs} q=${g.quarter ?? "?"} score=${ss} -> ${state}`);
   return { state, score: a.score || 0, quarter: g.quarter || 0, half: !!g.isHalftime,
     pts: st.points, reb: st.rebounds, ast: st.assists, min: st.minsPlayed };
 }
@@ -968,9 +970,8 @@ async function run(startPage, existingWv) {
       if (!lv || lv.state === "pre") return "";
       const pace = p.missing ? null : p.q50 * p.bonus * (1 - shareLeft(lv));
       const cls = pace == null || lv.state === "dnp" ? "" : lv.score >= pace ? " up" : " down";
-      const box = lv.pts == null ? "" : `${lv.pts}p ${lv.reb ?? 0}r ${lv.ast ?? 0}a`;
       return `<div class="mid${cls}">${Math.round(lv.score)}</div>
-        <div class="range"><span class="gs${lv.state === "live" ? " on" : ""}">${gameState(lv)}</span>${box ? ` · ${box}` : ""}</div>`;
+        <div class="range"><span class="gs${lv.state === "live" ? " on" : ""}">${gameState(lv)}</span></div>`;
     };
     // a squad row; tapping a teammate's name opens their 5 cards underneath
     const mateCards = (players) => (players || []).map((pl) => {
@@ -1146,7 +1147,7 @@ async function run(startPage, existingWv) {
     <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range" : "mid = middle score, range = 10%–90% (edition bonus included)"}<br>${esc(info)}</div>
   </div><div class="page">
     <div class="chance">Daily pick${pickLive ? `: ${pct(pickLive.p)}` : pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
-    <div class="board">${pickLive ? `Live · ${gameState(pickLive.lv)}${pickLive.lv.pts != null ? ` · ${pickLive.lv.pts} pts ${pickLive.lv.reb ?? 0} reb ${pickLive.lv.ast ?? 0} ast` : ""}` : pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
+    <div class="board">${pickLive ? `Live · ${gameState(pickLive.lv)}` : pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
     ${picker ? (() => {
       const isHome = picker.home !== 0;
       const [first, second] = isHome ? [picker.team, picker.opp] : [picker.opp, picker.team];
