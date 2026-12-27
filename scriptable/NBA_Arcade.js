@@ -9,6 +9,41 @@
 // Uses the same Keychain entries as your NBA2 script: sorare_email, sorare_password,
 // sorare_api_key (and caches the session token in sorare_jwt).
 
+// ---------- Updates ----------
+// This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
+// newer version, it downloads the new script, saves it over this one and offers to restart.
+// If GitHub can't be reached, it just runs this copy.
+const SCRIPT_VERSION = "20261227.2150";
+const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
+async function selfUpdate() {
+  try {
+    const vr = new Request(`${REPO_RAW}/version.txt`);
+    vr.timeoutInterval = 5;
+    const latest = (await vr.loadString()).trim();
+    if (vr.response?.statusCode !== 200 || !/^\d{8}\.\d{4}$/.test(latest) || latest <= SCRIPT_VERSION) return;
+    const sr = new Request(`${REPO_RAW}/NBA_Arcade.js`);
+    sr.timeoutInterval = 15;
+    const code = await sr.loadString();
+    // only a complete copy of the same script, of exactly that version, replaces this one
+    if (sr.response?.statusCode !== 200 || code.length < 50000 || !code.includes(`const SCRIPT_VERSION = "${latest}";`)) return;
+    const path = module.filename;
+    const fm = path.includes("/Mobile Documents/") ? FileManager.iCloud() : FileManager.local();
+    fm.writeString(path, code);
+    console.log(`Updated ${SCRIPT_VERSION} -> ${latest}`);
+    if (!config.runsInApp) return;   // from Shortcuts or a widget: the new version runs next time
+    const a = new Alert();
+    a.title = "NBA Arcade updated";
+    a.message = "A new version was installed. Restart to use it.";
+    a.addAction("Restart");
+    a.addCancelAction("Not now");
+    if ((await a.presentAlert()) === 0) {
+      Safari.open(`scriptable:///run/${encodeURIComponent(Script.name())}`);
+      return "restart";
+    }
+  } catch (e) { console.log("Update check skipped: " + e.message); }
+}
+if ((await selfUpdate()) === "restart") { Script.complete(); return; }
+
 // ---------- Settings ----------
 const API_URL = "https://api.sorare.com/graphql";
 const AUD = "luka_magic";
