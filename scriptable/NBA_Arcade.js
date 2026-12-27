@@ -144,18 +144,51 @@ async function fetchBackground() {
   } catch (e) { return null; }
 }
 
+// ---------- Live scores (Sorare) ----------
+// Extra fields asked for each lineup player; if Sorare refuses them, the query is retried without them.
+const LIVE_FIELDS = `score scoreStatus
+  game { id statusTyped ... on GameOfBasketball { quarter isHalftime } }
+  playerGameScore { anyPlayerGameStats { ... on PlayerGameStatsBasketball { points rebounds assists minsPlayed } } }`;
+async function gqlLive(withLive, withoutLive, label) {
+  try { return await gql(withLive); } catch (e) {
+    console.log(`${label}: live fields refused, reading without them (${e.message.slice(0, 120)})`);
+    return await gql(withoutLive);
+  }
+}
+// a player's state tonight: pre (not started), live, final or dnp, with his score so far (edition bonus included)
+function parseLive(a) {
+  if (!a || a.score === undefined) return null;
+  const g = a.game || {}, st = a.playerGameScore?.anyPlayerGameStats || {};
+  const gs = g.statusTyped || null, ss = a.scoreStatus || null;
+  let state = "pre";
+  if (ss === "DID_NOT_PLAY") state = "dnp";
+  else if (gs === "played" || ss === "FINAL" || ss === "REVIEWING") state = "final";
+  else if (gs === "playing" || gs === "suspended") state = "live";
+  return { state, score: a.score || 0, quarter: g.quarter || 0, half: !!g.isHalftime,
+    pts: st.points, reb: st.rebounds, ast: st.assists, min: st.minsPlayed };
+}
+// share of the game still to play, from the quarter (no clock in the API): Q1 ≈ 0.875 … Q4 ≈ 0.125
+function shareLeft(lv) {
+  if (!lv || lv.state === "pre") return 1;
+  if (lv.state !== "live") return 0;
+  if (lv.half) return 0.5;
+  const q = lv.quarter || 1;
+  return q > 4 ? 0.03 : Math.max(0.03, 1 - (q - 0.5) / 4);
+}
+const isLiveOn = (players) => !!players && players.some((p) => p.live && p.live.state !== "pre");
+
 async function fetchSubmitted() {
   try {
     // shared lineup/appearance fields: Arcade players come back as threshold-picker appearances
-    const q = `query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep { myLineups {
-      ... on TaskLineupInterface { hasLiveGames taskAppearances { index bonus
+    const q = (live) => `query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep { myLineups {
+      ... on TaskLineupInterface { hasLiveGames taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
         anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } } } } } }`;
-    const lineups = (await gql(q)).currentUser.setBoard?.myCurrentStep?.myLineups || [];
+    const lineups = (await gqlLive(q(true), q(false), "Arcade lineup")).currentUser.setBoard?.myCurrentStep?.myLineups || [];
     const l = lineups.find((x) => x?.taskAppearances?.length);
     if (!l) return [];
     const players = [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({
       slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, stars: a.anyPlayer?.gameplayTierStars,
-      bonus: a.bonus ?? 1, picture: a.pictureUrl || null }));
+      bonus: a.bonus ?? 1, picture: a.pictureUrl || null, live: parseLive(a) }));
     players.live = !!l.hasLiveGames;
     return players;
   } catch (e) { console.log("Couldn't read your submitted lineup: " + e.message); return null; }
@@ -250,15 +283,16 @@ async function changeDailyPick(playerSlug) {
 // Your submitted Daily Picker player (Sorare: DecisivePlayerPickerTask), with Sorare's own lock flag
 async function fetchDailyPick() {
   try {
-    const q = `query { currentUser { setPlayTasks(sport: NBA) { ... on DecisivePlayerPickerTask { id title
+    const q = (live) => `query { currentUser { setPlayTasks(sport: NBA) { ... on DecisivePlayerPickerTask { id title
       taskAppearances { locked status anyPlayer { slug displayName } averageScore(type: LAST_TEN_PLAYED_SO5_AVERAGE_SCORE)
-        card { pictureUrl } game { date statusTyped } } } } } }`;
-    const tasks = (await gql(q)).currentUser.setPlayTasks || [];
+        card { pictureUrl } ${live ? LIVE_FIELDS.replace("game { id statusTyped", "game { id date statusTyped") : "game { date statusTyped }"} } } } } }`;
+    const tasks = (await gqlLive(q(true), q(false), "Daily pick")).currentUser.setPlayTasks || [];
     DAILY_TASK_ID = tasks.find((t) => t?.id)?.id || null;
     const a = tasks.map((t) => t?.taskAppearances?.[0]).find(Boolean);
     if (!a?.anyPlayer?.slug) return null;
     return { slug: a.anyPlayer.slug, name: a.anyPlayer.displayName, locked: !!a.locked,
-      gameStatus: a.game?.statusTyped || null, avg10: a.averageScore ?? null, picture: a.card?.pictureUrl || null };
+      gameStatus: a.game?.statusTyped || null, avg10: a.averageScore ?? null, picture: a.card?.pictureUrl || null,
+      live: parseLive(a) };
   } catch (e) { console.log("Couldn't read your daily pick: " + e.message); return null; }
 }
 
@@ -524,18 +558,20 @@ function correctedChance(p, target, cal) {
 // ---------- Team mode (Sorare "squad"): the top 3 lineups of the squad count ----------
 async function fetchSquad() {
   try {
-    const q = `query { currentUser { slug nickname squad(sport: NBA) { playsCurrentMatchday captain { slug nickname } }
+    const q = (live) => `query { currentUser { slug nickname squad(sport: NBA) { playsCurrentMatchday captain { slug nickname } }
       setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { id level target state
-      myLineups { ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus
+      myLineups { ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
         anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } }
       ... on SquadStep { squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
-        user { slug nickname } taskAppearances { index bonus anyPlayer { slug displayName } } } } } } } } } }`;
-    const d = (await gql(q)).currentUser;
+        user { slug nickname } taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
+          anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } } } } } } } }`;
+    const d = (await gqlLive(q(true), q(false), "Squad")).currentUser;
     const st = d?.setBoard?.myCurrentStep;
     if (!st) return null;
     const lineups = (st.squadLeaderboardLineups || []).map((e) => e.lineup).filter((l) => l?.taskAppearances?.length)
       .map((l) => ({ user: l.user?.nickname || "?", mine: l.user?.slug === d.slug,
-        players: l.taskAppearances.map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, bonus: a.bonus ?? 1 })) }));
+        players: [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName,
+          bonus: a.bonus ?? 1, stars: a.anyPlayer?.gameplayTierStars, picture: a.pictureUrl || null, live: parseLive(a) })) }));
     return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, lineups,
       stepId: st.id, myLineupId: (st.myLineups || []).find((l) => l?.id)?.id || null, me: d.nickname || "You",
       mySub: (() => {
@@ -543,7 +579,7 @@ async function fetchSquad() {
         if (!l) return null;
         const players = [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({
           slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, stars: a.anyPlayer?.gameplayTierStars,
-          bonus: a.bonus ?? 1, picture: a.pictureUrl || null }));
+          bonus: a.bonus ?? 1, picture: a.pictureUrl || null, live: parseLive(a) }));
         players.live = !!l.hasLiveGames;
         return players;
       })(),
@@ -717,355 +753,520 @@ HEADERS = {
   "JWT-AUD": AUD,
 };
 
-const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday] = await Promise.all(
-  [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), fetchGamesToday(todayET0)]);
-const noGames = gamesToday === 0;  // only when the schedule was read and has no games
+// Everything below runs again when you pull the page down (startPage: the page you were on)
+let RUN_LINES = [];
+async function run(startPage, existingWv) {
+  const t0 = Date.now();
+  const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  const [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday] = await Promise.all(
+    [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), fetchGamesToday(todayET0)]);
+  const noGames = gamesToday === 0;  // only when the schedule was read and has no games
 
-const lines = [];
-const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const ageMin = Math.round((Date.now() - new Date(tonight.generated_at_utc).getTime()) / 60000);
-let warn = "";
-if (noGames) warn = "";
-else if (!tonight.ok) warn = `No ranges for tonight (${tonight.note || "no games?"})`;
-else if (tonight.date !== todayET) warn = `tonight.json is for ${tonight.date}, not ${todayET}: the morning refresh may have failed`;
-else if (ageMin > STALE_AFTER_MIN) warn = `tonight.json is ${ageMin} min old`;
+  const lines = [];
+  const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  const ageMin = Math.round((Date.now() - new Date(tonight.generated_at_utc).getTime()) / 60000);
+  let warn = "";
+  if (noGames) warn = "";
+  else if (!tonight.ok) warn = `No ranges for tonight (${tonight.note || "no games?"})`;
+  else if (tonight.date !== todayET) warn = `tonight.json is for ${tonight.date}, not ${todayET}: the morning refresh may have failed`;
+  else if (ageMin > STALE_AFTER_MIN) warn = `tonight.json is ${ageMin} min old`;
 
-// Which step: from your board (Sorare counts from 0; matched on the target)
-let step, target, boardLine;
-if (FORCE_STEP) {
-  step = FORCE_STEP; target = tonight.targets[step - 1];
-  boardLine = `Step ${step} (set by hand)`;
-} else if (board) {
-  const st = board.myCurrentStep;
-  const idx = tonight.targets.indexOf(st.target);
-  step = idx >= 0 ? idx + 1 : st.level + 1;
-  target = st.target;
-  boardLine = `Step ${step} of 6 · ${target} pts · ${st.remainingLineupsCount ?? "?"} of ${st.maxLineupsCount ?? 4} lives`;
-  if (st.state === "LINEUP_SET" || st.state === "LIVE") boardLine += " · lineup already set";
-} else {
-  step = 1; target = tonight.targets[0];
-  boardLine = "Couldn't read your board: showing step 1";
-}
-
-let result = null, chance = null, submittedTeam = null;
-const bySlugT = new Map((tonight.ok ? tonight.players : []).map((p) => [p.player_slug, p]));
-const subRows = (submitted || []).map((a) => {
-  const t = bySlugT.get(a.slug);
-  return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture }
-    : { name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, missing: true };
-});
-const subLocked = tonight.ok && subRows.length > 0 && (!!submitted?.live || subRows.some((r) => !r.missing && hasStarted(r)));
-const { pool, notes } = tonight.ok ? buildPool(cards, tonight, liveInj, liveProj) : { pool: [], notes: [] };
-if (subLocked) {
-  // your submitted lineup already has a player in a game under way: show it as it stood before the games
-  submittedTeam = subRows;
-  const known = subRows.filter((r) => !r.missing);
-  const r = lineupChance(known, target);
-  result = { team: known.map((_, i) => i), p: r.p, mean: r.mean };
-  chance = correctedChance(r.p, target, tonight.calibration);
-  boardLine += " · games under way";
-} else if (tonight.ok) {
-  result = bestLineup(pool, target);  // only players whose game hasn't started
-  if (result) chance = correctedChance(result.p, target, tonight.calibration);
-}
-
-// ---------- Daily pick (rules from the NBA2 script) ----------
-// edge = Sorare projection - last-10 average. Meets the criteria if edge > MIN_DAILY_PICKER and
-// projection > MIN_PROJECTED; best = largest (edge - 7) x (projection - 20). If nobody meets both,
-// the player who misses them by the least (then the highest projection).
-const pickPool = pool.filter((r) => r.proj != null && r.avg10 != null).map((r) => ({
-  ...r,
-  edge: r.proj - r.avg10,
-  meets: r.proj - r.avg10 > MIN_DAILY_PICKER && r.proj > MIN_PROJECTED,
-  pickScore: (r.proj - r.avg10 - MIN_DAILY_PICKER) * (r.proj - MIN_PROJECTED),
-  shortfall: Math.max(0, MIN_DAILY_PICKER - (r.proj - r.avg10)) + Math.max(0, MIN_PROJECTED - r.proj),
-}));
-let picker = pickPool.filter((r) => r.meets).sort((a, b) => b.pickScore - a.pickScore)[0];
-if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || b.proj - a.proj)[0] || null;
-let pickLocked = false;
-if (dailyPick) {
-  const t = bySlugT.get(dailyPick.slug);
-  pickLocked = dailyPick.locked || (dailyPick.gameStatus && dailyPick.gameStatus !== "scheduled") || hasStarted(t);
-  if (pickLocked) {
-    const cardAvg = cards.map((c) => c?.anyPlayer).find((a) => a?.slug === dailyPick.slug)?.averageScore;
-    const proj = liveProj?.get(dailyPick.slug) ?? null;
-    const avg10 = dailyPick.avg10 ?? cardAvg ?? null;
-    const edge = proj != null && avg10 != null ? proj - avg10 : null;
-    picker = { player_slug: dailyPick.slug, name: dailyPick.name, picture: dailyPick.picture || null,
-      team: t?.team || "", opp: t?.opp || "", home: t?.home ?? 1, injury: t?.injury || "None",
-      proj, avg10, edge, meets: edge != null && edge > MIN_DAILY_PICKER && proj > MIN_PROJECTED };
+  // Which step: from your board (Sorare counts from 0; matched on the target)
+  let step, target, boardLine;
+  if (FORCE_STEP) {
+    step = FORCE_STEP; target = tonight.targets[step - 1];
+    boardLine = `Step ${step} (set by hand)`;
+  } else if (board) {
+    const st = board.myCurrentStep;
+    const idx = tonight.targets.indexOf(st.target);
+    step = idx >= 0 ? idx + 1 : st.level + 1;
+    target = st.target;
+    boardLine = `Step ${step} of 6 · ${target} pts · ${st.remainingLineupsCount ?? "?"} of ${st.maxLineupsCount ?? 4} lives`;
+    if (st.state === "LINEUP_SET" || st.state === "LIVE") boardLine += " · lineup already set";
+  } else {
+    step = 1; target = tonight.targets[0];
+    boardLine = "Couldn't read your board: showing step 1";
   }
-}
 
-// chance the daily pick clears: his score reaches both L10 + 7 and 20, drawn from his range like the Arcade chance
-let pickChance = null;
-if (picker && picker.avg10 != null) {
-  const src = picker.q10 != null ? picker : bySlugT.get(picker.player_slug);
-  if (src && src.q10 != null) {
-    const need = Math.max(picker.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
-    const sims = simulatePlayer({ ...src, bonus: 1 }, N_SIMS);
-    let hits = 0;
-    for (const v of sims) if (v >= need) hits++;
-    pickChance = hits / N_SIMS;
+  let result = null, chance = null, submittedTeam = null;
+  const bySlugT = new Map((tonight.ok ? tonight.players : []).map((p) => [p.player_slug, p]));
+  const subRows = (submitted || []).map((a) => {
+    const t = bySlugT.get(a.slug);
+    return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, lv: a.live }
+      : { player_slug: a.slug, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, lv: a.live, missing: true };
+  });
+  const subLocked = tonight.ok && subRows.length > 0 && (!!submitted?.live || subRows.some((r) => !r.missing && hasStarted(r)));
+  const { pool, notes } = tonight.ok ? buildPool(cards, tonight, liveInj, liveProj) : { pool: [], notes: [] };
+  if (subLocked) {
+    // your submitted lineup already has a player in a game under way: show it as it stood before the games
+    submittedTeam = subRows;
+    const known = subRows.filter((r) => !r.missing);
+    const r = lineupChance(known, target);
+    result = { team: known.map((_, i) => i), p: r.p, mean: r.mean };
+    chance = correctedChance(r.p, target, tonight.calibration);
+    boardLine += " · games under way";
+  } else if (tonight.ok) {
+    result = bestLineup(pool, target);  // only players whose game hasn't started
+    if (result) chance = correctedChance(result.p, target, tonight.calibration);
   }
-}
 
-// ---------- Team plan ----------
-const myTeamLineup = squad?.lineups.find((l) => l.mine) || (squad?.mySub ? { user: squad.me, mine: true, players: squad.mySub } : null);
-const myTeamRows = (squad?.mySub || []).map((a) => {
-  const t = bySlugT.get(a.slug);
-  return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture }
-    : { name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, missing: true };
-});
-const myTeamStarted = !!myTeamLineup && (!!squad?.mySub?.live || myTeamLineup.players.some((pl) => { const t = bySlugT.get(pl.slug); return t && hasStarted(t); }));
-const teamLocked = myTeamStarted && myTeamRows.some((r) => !r.missing);
-const plan = squad && squad.play !== false && tonight.ok && (teamLocked || pool.length >= TEAM_SIZE)
-  ? teamPlan(pool, squad, tonight, liveInj, liveProj, teamLocked ? myTeamRows : null) : null;
-const suggestedSlugs = plan?.best?.team ? plan.best.team.map((i) => pool[i].player_slug).sort().join(",") : "";
-const myTeamSlugs = myTeamLineup ? myTeamLineup.players.map((pl) => pl.slug).sort().join(",") : "";
-const teamSame = !!myTeamLineup && myTeamSlugs === suggestedSlugs;
-const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
-const teamCards = teamLocked ? myTeamRows : plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
-
-// ---------- Output ----------
-const pct = (x) => `${Math.round(x * 100)}%`;
-const team = submittedTeam ? submittedTeam.filter((r) => !r.missing).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus)
-  : result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
-const missingSub = submittedTeam ? submittedTeam.filter((r) => r.missing).map((r) => r.name) : [];
-if (missingSub.length) warn = (warn ? warn + " · " : "") + `no pre-game range for ${missingSub.join(", ")}`;
-const title = submittedTeam ? "Pre-game chance" : "Chance of clearing";
-const gamesStarted = tonight.ok ? new Set(tonight.players.filter(hasStarted).map((p) => [p.team, p.opp].sort().join("-"))).size : 0;
-if (tonight.ok && gamesStarted >= (tonight.games || 99) && /min old$/.test(warn)) warn = "";
-if (noGames) lines.push("No games for today");
-lines.push(boardLine);
-const expected = result ? Math.round(result.mean) : null;
-const sign = result ? (expected > target ? ">" : expected < target ? "<" : "=") : "";
-if (result) {
-  lines.push(`${title} ${target}: ${pct(chance)}${submittedTeam ? " (your submitted lineup, games under way)" : ""}`);
-  lines.push(`Expected ${expected} ${sign} Target ${target}`);
-  for (const p of team) {
-    const game = p.home !== 0 ? `${p.team} v ${p.opp}` : `${p.opp} v ${p.team}`;  // home team first
-    lines.push(`${p.name} ${p.stars}★ (${game}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
+  // ---------- Daily pick (rules from the NBA2 script) ----------
+  // edge = Sorare projection - last-10 average. Meets the criteria if edge > MIN_DAILY_PICKER and
+  // projection > MIN_PROJECTED; best = largest (edge - 7) x (projection - 20). If nobody meets both,
+  // the player who misses them by the least (then the highest projection).
+  const pickPool = pool.filter((r) => r.proj != null && r.avg10 != null).map((r) => ({
+    ...r,
+    edge: r.proj - r.avg10,
+    meets: r.proj - r.avg10 > MIN_DAILY_PICKER && r.proj > MIN_PROJECTED,
+    pickScore: (r.proj - r.avg10 - MIN_DAILY_PICKER) * (r.proj - MIN_PROJECTED),
+    shortfall: Math.max(0, MIN_DAILY_PICKER - (r.proj - r.avg10)) + Math.max(0, MIN_PROJECTED - r.proj),
+  }));
+  let picker = pickPool.filter((r) => r.meets).sort((a, b) => b.pickScore - a.pickScore)[0];
+  if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || b.proj - a.proj)[0] || null;
+  let pickLocked = false;
+  if (dailyPick) {
+    const t = bySlugT.get(dailyPick.slug);
+    pickLocked = dailyPick.locked || (dailyPick.gameStatus && dailyPick.gameStatus !== "scheduled") || hasStarted(t);
+    if (pickLocked) {
+      const cardAvg = cards.map((c) => c?.anyPlayer).find((a) => a?.slug === dailyPick.slug)?.averageScore;
+      const proj = liveProj?.get(dailyPick.slug) ?? null;
+      const avg10 = dailyPick.avg10 ?? cardAvg ?? null;
+      const edge = proj != null && avg10 != null ? proj - avg10 : null;
+      picker = { player_slug: dailyPick.slug, name: dailyPick.name, picture: dailyPick.picture || null,
+        team: t?.team || "", opp: t?.opp || "", home: t?.home ?? 1, injury: t?.injury || "None",
+        proj, avg10, edge, meets: edge != null && edge > MIN_DAILY_PICKER && proj > MIN_PROJECTED };
+    }
   }
-  lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16`);
-} else if (tonight.ok) {
-  lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
-}
-if (squad && squad.play != null) lines.push(`Captain's call: ${squad.play ? "PLAY" : "SKIP"} tonight`);
-if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")}`);
-if (picker && pickChance != null) lines.push(`Daily pick chance of clearing: ${pct(pickChance)}`);
-if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
-if (warn) lines.push("⚠ " + warn);
-const info = tonight.ok
-  ? `${tonight.games} games${gamesStarted ? ` (${gamesStarted} started)` : ""} · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
-  : "";
-console.log(lines.join("\n") + "\n" + info);
-if (notes.length) console.log("Left out: " + notes.join("; "));
 
-if (config.runsInApp) {
-  const esc = (x) => String(x ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  const card = (p) => {
-    const isHome = p.home !== 0;  // home team first; his own team bright
-    const [first, second] = isHome ? [p.team, p.opp] : [p.opp, p.team];
-    const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
-    const pic = p.picture
-      ? `<img src="${esc(p.picture)}" alt="">`
-      : `<div class="noimg">${esc(p.name)}</div>`;
-    return `<div class="card">
-      ${pic}
-      <div class="badge">
-        <div class="top"><span class="stars">${p.stars}★</span>${p.bonus > 1 ? `<span class="bonus">+${Math.round((p.bonus - 1) * 100)}%</span>` : ""}</div>
-        <div class="teams">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
-        <div class="mid">${Math.round(p.q50 * p.bonus)}</div>
-        <div class="range">${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}</div>
-        ${p.injury !== "None" ? `<div class="inj">${esc(p.injury)}</div>` : ""}
-      </div></div>`;
+  // chance the daily pick clears: his score reaches both L10 + 7 and 20, drawn from his range like the Arcade chance
+  let pickChance = null;
+  if (picker && picker.avg10 != null) {
+    const src = picker.q10 != null ? picker : bySlugT.get(picker.player_slug);
+    if (src && src.q10 != null) {
+      const need = Math.max(picker.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
+      const sims = simulatePlayer({ ...src, bonus: 1 }, N_SIMS);
+      let hits = 0;
+      for (const v of sims) if (v >= need) hits++;
+      pickChance = hits / N_SIMS;
+    }
+  }
+
+  // ---------- Team plan ----------
+  const myTeamLineup = squad?.lineups.find((l) => l.mine) || (squad?.mySub ? { user: squad.me, mine: true, players: squad.mySub } : null);
+  const myTeamRows = (squad?.mySub || []).map((a) => {
+    const t = bySlugT.get(a.slug);
+    return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, lv: a.live }
+      : { player_slug: a.slug, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, lv: a.live, missing: true };
+  });
+  const myTeamStarted = !!myTeamLineup && (!!squad?.mySub?.live || myTeamLineup.players.some((pl) => { const t = bySlugT.get(pl.slug); return t && hasStarted(t); }));
+  const teamLocked = myTeamStarted && myTeamRows.some((r) => !r.missing);
+  const plan = squad && squad.play !== false && tonight.ok && (teamLocked || pool.length >= TEAM_SIZE)
+    ? teamPlan(pool, squad, tonight, liveInj, liveProj, teamLocked ? myTeamRows : null) : null;
+  const suggestedSlugs = plan?.best?.team ? plan.best.team.map((i) => pool[i].player_slug).sort().join(",") : "";
+  const myTeamSlugs = myTeamLineup ? myTeamLineup.players.map((pl) => pl.slug).sort().join(",") : "";
+  const teamSame = !!myTeamLineup && myTeamSlugs === suggestedSlugs;
+  const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
+  const teamCards = teamLocked ? myTeamRows : plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
+
+  // ---------- Live: where tonight stands once games are under way ----------
+  // Each player: his score so far (Sorare, edition bonus included) + a share of his pre-game range
+  // for the part of the game still to play (from the quarter). Not started: whole range. Final: fixed.
+  const LIVE_N = 4000;
+  const baseCache = new Map();
+  const baseSim = (slug) => {
+    if (!baseCache.has(slug)) { const t = bySlugT.get(slug); baseCache.set(slug, t ? simulatePlayer({ ...t, bonus: 1 }, LIVE_N) : null); }
+    return baseCache.get(slug);
   };
-  // Sorare-like layout: two on top, three below
-  const rows = team.length ? [team.slice(0, 2), team.slice(2)] : [];
-  const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<style>
-  html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
-  :root { --cw: min(31vw, 124px, calc((100vh - 388px) * 0.31)); }  /* card width that fits one screen */
-  body.haswarn { --cw: min(31vw, 124px, calc((100vh - 416px) * 0.31)); }  /* room for the warning line */
-  body { margin:0; padding:10px 8px 24px; box-sizing:border-box; font-family:-apple-system,system-ui; color:#fff;
-         background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
-  ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat, #2a1650; text-shadow:0 1px 4px rgba(0,0,0,.7); }` : ""}
-  .chance { font-size:26px; font-weight:800; text-align:center; margin-top:2px; padding:0 50px; }
-  .chance.lineup { font-size:20px; line-height:30px; white-space:nowrap; }
-  .board { font-size:13px; color:#cbbff0; text-align:center; margin:2px 0 6px; padding:0 50px; }
-  .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:2px 0 8px; }
-  .cmp .n { font-size:38px; font-weight:800; line-height:1; text-align:center; }
-  .cmp .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
-  .cmp .s { font-size:38px; font-weight:800; color:${result && expected > target ? "#7CFC9A" : "#ff8a8a"}; }
-  .row { display:flex; justify-content:center; gap:8px; margin-bottom:8px; }
-  .card { width:var(--cw); display:flex; flex-direction:column; align-items:center; }
-  .card img { width:100%; border-radius:8px; display:block; }
-  .noimg { width:100%; aspect-ratio:0.62; border-radius:8px; background:#3a2a5e; display:flex; align-items:center;
-           justify-content:center; text-align:center; font-weight:700; padding:6px; box-sizing:border-box; }
-  .badge { width:100%; margin-top:5px; background:rgba(20,12,40,.85); border-radius:10px; padding:3px 3px 4px;
-           box-sizing:border-box; text-align:center; }
-  .top { display:flex; justify-content:center; gap:6px; font-size:13px; font-weight:700; }
-  .stars { color:#ffd54a; } .bonus { color:#ffb84a; }
-  .teams { font-size:13px; margin-top:2px; } .own { font-weight:800; color:#fff; } .opp { color:#8f86a8; }
-  .v { color:#8f86a8; margin:0 5px; font-size:11px; }
-  .mid { font-size:20px; font-weight:800; margin-top:1px; line-height:1.1; }
-  .range { font-size:12px; color:#cbbff0; }
-  .inj { font-size:11px; color:#ffb84a; margin-top:2px; }
-  .warn { color:#ffb84a; text-align:center; font-size:13px; margin:6px 0; }
-  .foot { color:#9d92bd; font-size:10px; text-align:center; margin-top:4px; }
-  .pages { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; margin:0 -10px; scrollbar-width:none; }
-  .pages::-webkit-scrollbar { display:none; }
-  .page { flex:0 0 100%; scroll-snap-align:start; padding:0 10px; box-sizing:border-box; }
-  .dots { position:fixed; bottom:10px; left:0; right:0; text-align:center; font-size:9px; letter-spacing:6px; color:#9d92bd; }
-  .dots b { color:#fff; }
-  .pick { width:min(56vw, 220px, calc((100vh - 330px) * 0.62)); margin:10px auto 0; }
-  .pick .noimg { font-size:18px; }
-  .pstats { display:flex; justify-content:center; gap:22px; margin-top:12px; }
-  .pstats .n { font-size:30px; font-weight:800; line-height:1; text-align:center; }
-  .pstats .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
-  .edge { color:#7CFC9A; } .edge.neg { color:#ff8a8a; }
-  .pname { text-align:center; font-size:18px; font-weight:800; margin-top:10px; }
-  .row.sm { gap:5px; }
-  .row.sm .card { width:calc((100vw - 40px) / 5); }
-  .row.sm .top, .row.sm .teams, .row.sm .range { font-size:10px; }
-  .row.sm .v { margin:0 2px; font-size:9px; }
-  .row.sm .mid { font-size:16px; }
-  .mates { margin:6px 4px 0; font-size:12px; }
-  .mate { display:flex; justify-content:space-between; padding:4px 8px; border-radius:8px; background:rgba(20,12,40,.6); margin-bottom:3px; }
-  .mate .who { font-weight:700; } .mate .num { color:#cbbff0; }
-  .mate.out { opacity:.55; }
-  .mate.me { box-shadow: inset 0 0 0 1.5px #7CFC9A; }
-  .call { text-align:center; margin:2px auto 4px; font-size:14px; font-weight:800; padding:4px 12px; border-radius:14px; width:max-content; }
-  .call.play { background:rgba(124,252,154,.18); color:#7CFC9A; }
-  .call.skip { background:rgba(255,138,138,.18); color:#ff8a8a; }
-  .team-note { text-align:center; font-size:12px; color:#cbbff0; margin-top:4px; }
-  .swap { display:block; width:max-content; margin:10px auto 0; padding:9px 18px; border-radius:20px; background:#7CFC9A;
-          color:#160b2c; font-weight:800; font-size:15px; text-decoration:none; text-shadow:none; }
-  .swap.busy { background:#cbbff0; } .swap.err { background:#ff8a8a; }
-  .fact { position:absolute; top:50%; left:24px; right:24px; transform:translateY(-50%); text-align:center;
-          font-size:20px; line-height:1.4; font-weight:600; }
-  .fact-l { font-size:13px; color:#cbbff0; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:10px; }
-  .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
-</style></head><body${warn ? ' class="haswarn"' : ""}${(() => {
-  // each row with an injury line is taller: shrink the cards so the footer stays clear of the dots
-  const injRows = rows.filter((r) => r.some((p) => p.injury && p.injury !== "None")).length;
-  return injRows ? ` style="--cw: min(31vw, 124px, calc((100vh - ${(warn ? 416 : 388) + 22 * injRows}px) * 0.31))"` : "";
-})()}>
-<div class="pages" id="pages">${noGames ? `<div class="page">
-  <div class="chance lineup">No games for today</div>
-  <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
-  <div class="fact"><div class="fact-l">Did you know?</div>${esc(PLAYER_FACTS[Math.floor(Math.random() * PLAYER_FACTS.length)])}</div>
-</div>` : `${squad ? `<div class="page">
-  <div class="chance">${squad.play === false ? "Team" : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
-  <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${squad.lineups.filter((l) => !l.mine).length} lineups in</div>
-  ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
-  ${plan?.best ? (() => {
-    const te = Math.round(plan.best.teamMean), ts = te > squad.target ? ">" : te < squad.target ? "<" : "=";
-    return `<div class="cmp">
-      <div><div class="n">${te}</div><div class="l">expected (top 3)</div></div>
-      <div class="s" style="color:${te > squad.target ? "#7CFC9A" : "#ff8a8a"}">${ts}</div>
-      <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
-    <div class="row sm">${teamCards.map(card).join("")}</div>
-    ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
-    ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
-    <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true }]
-      .sort((x, y) => Math.round(y.mean ?? 0) - Math.round(x.mean ?? 0) || (y.counts ?? 0) - (x.counts ?? 0)).map((o) => `<div class="mate${o.me ? " me" : ""}${o.counts < 0.5 ? " out" : ""}"><span class="who"${o.me ? ' id="mewho"' : ""}>${esc(o.user)}${o.me && !teamLocked && !teamSame ? " · suggested" : ""}</span>
-      <span class="num">expected ${Math.round(o.mean)} · counts ${pct(o.counts)}</span></div>`).join("")}</div>`;
-  })()
-    : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
-  ${squad.play === false ? "" : `<div class="foot">counts = how often that lineup is among the squad's top 3 · simulated chance (no correction yet)</div>`}
-</div>` : ""}<div class="page">
-  <div class="chance lineup">${result ? `${title}: ${pct(chance)}` : "No lineup"}</div>
-  <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
-  ${result ? `<div class="cmp">
-      <div><div class="n">${expected}</div><div class="l">expected</div></div>
-      <div class="s">${sign}</div>
-      <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
-  ${rows.map((r) => `<div class="row">${r.map(card).join("")}</div>`).join("")}
-  ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
-  <div class="foot">mid = middle score, range = 10%–90% (edition bonus included)<br>${esc(info)}</div>
-</div><div class="page">
-  <div class="chance">Daily pick${pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
-  <div class="board">${pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
-  ${picker ? (() => {
-    const isHome = picker.home !== 0;
-    const [first, second] = isHome ? [picker.team, picker.opp] : [picker.opp, picker.team];
-    const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
-    return `<div class="pick">${picker.picture ? `<img src="${esc(picker.picture)}" alt="" style="width:100%;border-radius:10px;display:block">`
-        : `<div class="noimg">${esc(picker.name)}</div>`}</div>
-      <div class="pname">${esc(picker.name)}</div>
-      <div class="teams" style="text-align:center;font-size:15px;margin-top:3px">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
-      <div class="pstats">
-        <div><div class="n edge${picker.proj > MIN_PROJECTED ? "" : " neg"}">${picker.proj != null ? picker.proj.toFixed(1) : "–"}</div><div class="l">projection</div></div>
-        <div><div class="n edge${picker.edge > MIN_DAILY_PICKER ? "" : " neg"}">${picker.edge != null ? `${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : "–"}</div><div class="l">edge</div></div>
-      </div>
-      <div class="crit">${picker.meets ? `Meets both criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
-        : pickLocked ? `Below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
-        : `Best available: below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`}</div>
-      ${dailyPick && !pickLocked ? `<div class="crit" id="curpick">${dailyPick.slug === picker.player_slug ? "This is your current pick ✓" : `Your current pick: ${esc(dailyPick.name)}`}</div>` : ""}
-      ${DAILY_TASK_ID && !pickLocked && picker.player_slug && dailyPick?.slug !== picker.player_slug
-        ? `<a class="swap" id="swap" href="sorare-action://swap">Change pick to ${esc(picker.name)}</a>` : ""}
-      ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
-  })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
-</div>`}</div>
-${noGames ? "" : '<div class="dots" id="dots"></div>'}
-<script>
-  const pg = document.getElementById("pages"), dots = document.getElementById("dots");
-  const n = pg.children.length, home = ${squad && !noGames ? 1 : 0};  // open on the Arcade page
-  const draw = (k) => { if (!dots) return; dots.innerHTML = Array.from({ length: n }, (_, j) => j === k ? "<b>●</b>" : "●").join(" "); };
-  const goHome = () => { pg.style.scrollSnapType = "none"; pg.scrollLeft = home * pg.clientWidth; pg.style.scrollSnapType = ""; draw(home); };
-  goHome();
-  window.addEventListener("load", goHome);
-  pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
-</script>
-</body></html>`;
-  const wv = new WebView();
-  let swapping = false;
-  let submittingTeam = false;
-  wv.shouldAllowRequest = (req) => {
-    if (String(req.url).startsWith("sorare-action://team")) {
-      if (!submittingTeam && showTeamSubmit) {
-        submittingTeam = true;
+  const lineupLive = (players) => {
+    const sims = new Float64Array(LIVE_N);
+    let now = 0;
+    for (const pl of players || []) {
+      const lv = pl.live, base = baseSim(pl.slug), share = shareLeft(lv), sc = lv ? lv.score : 0;
+      now += sc;
+      for (let i = 0; i < LIVE_N; i++) sims[i] += sc + (base && share > 0 ? base[i] * pl.bonus * share : 0);
+    }
+    let m = 0; for (let i = 0; i < LIVE_N; i++) m += sims[i];
+    return { now, sims, mean: m / LIVE_N };
+  };
+  const shareAbove = (sims, need) => { let h = 0; for (let i = 0; i < sims.length; i++) if (sims[i] >= need) h++; return h / sims.length; };
+
+  // Arcade
+  const arcadeLive = subLocked && isLiveOn(submitted) ? lineupLive(submitted) : null;
+  if (arcadeLive) arcadeLive.p = shareAbove(arcadeLive.sims, target);
+
+  // Team: every lineup in, yours included; the squad scores its best 3 on each simulated night
+  let teamLive = null;
+  if (squad && teamLocked && squad.mySub && (isLiveOn(squad.mySub) || squad.lineups.some((l) => isLiveOn(l.players)))) {
+    const all = [...squad.lineups.filter((l) => !l.mine).map((l) => ({ user: l.user, players: l.players })),
+      { user: squad.me, players: squad.mySub, me: true }].map((l) => ({ ...l, ...lineupLive(l.players), counts: 0 }));
+    const T = squad.target;
+    let hits = 0, topSum = 0;
+    for (let i = 0; i < LIVE_N; i++) {
+      const order = all.map((l, k) => [l.sims[i], k]).sort((a, b) => b[0] - a[0]);
+      const tot = order.slice(0, 3).reduce((a, b) => a + b[0], 0);
+      for (const [, k] of order.slice(0, 3)) all[k].counts++;
+      topSum += tot;
+      if (tot >= T) hits++;
+    }
+    for (const l of all) l.counts /= LIVE_N;
+    const byNow = [...all].sort((a, b) => b.now - a.now);
+    byNow.slice(0, 3).forEach((l) => { l.topNow = true; });
+    teamLive = { all, p: hits / LIVE_N, mean: topSum / LIVE_N, now: byNow.slice(0, 3).reduce((a, b) => a + b.now, 0) };
+  }
+
+  // Daily pick: needs both his L10 + 7 and 20
+  let pickLive = null;
+  if (pickLocked && dailyPick?.live && dailyPick.live.state !== "pre") {
+    const need = Math.max((picker?.avg10 ?? dailyPick.avg10 ?? 0) + MIN_DAILY_PICKER, MIN_PROJECTED);
+    const l = lineupLive([{ slug: dailyPick.slug, bonus: 1, live: dailyPick.live }]);
+    pickLive = { ...l, need, p: shareAbove(l.sims, need), lv: dailyPick.live };
+  }
+
+  // ---------- Output ----------
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const team = submittedTeam ? submittedTeam.filter((r) => arcadeLive || !r.missing).sort((a, b) => (b.mean ?? 0) * b.bonus - (a.mean ?? 0) * a.bonus)
+    : result ? result.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
+  const missingSub = submittedTeam ? submittedTeam.filter((r) => r.missing).map((r) => r.name) : [];
+  if (missingSub.length) warn = (warn ? warn + " · " : "") + `no pre-game range for ${missingSub.join(", ")}`;
+  const title = submittedTeam ? "Pre-game chance" : "Chance of clearing";
+  const gamesStarted = tonight.ok ? new Set(tonight.players.filter(hasStarted).map((p) => [p.team, p.opp].sort().join("-"))).size : 0;
+  if (tonight.ok && gamesStarted >= (tonight.games || 99) && /min old$/.test(warn)) warn = "";
+  if (noGames) lines.push("No games for today");
+  lines.push(boardLine);
+  const expected = result ? Math.round(result.mean) : null;
+  const sign = result ? (expected > target ? ">" : expected < target ? "<" : "=") : "";
+  if (result) {
+    lines.push(`${title} ${target}: ${pct(chance)}${submittedTeam ? " (your submitted lineup, games under way)" : ""}`);
+    lines.push(`Expected ${expected} ${sign} Target ${target}`);
+    for (const p of team) {
+      const game = p.home !== 0 ? `${p.team} v ${p.opp}` : `${p.opp} v ${p.team}`;  // home team first
+      lines.push(`${p.name} ${p.stars}★ (${game}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
+    }
+    lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16`);
+  } else if (tonight.ok) {
+    lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
+  }
+  if (squad && squad.play != null) lines.push(`Captain's call: ${squad.play ? "PLAY" : "SKIP"} tonight`);
+  if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")}`);
+  if (picker && pickChance != null) lines.push(`Daily pick chance of clearing: ${pct(pickChance)}`);
+  if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
+  if (warn) lines.push("⚠ " + warn);
+  const info = tonight.ok
+    ? `${tonight.games} games${gamesStarted ? ` (${gamesStarted} started)` : ""} · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
+    : "";
+  console.log(lines.join("\n") + "\n" + info);
+  if (notes.length) console.log("Left out: " + notes.join("; "));
+
+  if (config.runsInApp) {
+    const esc = (x) => String(x ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    // live bits of a card: score so far (green if on pace for his pre-game middle score), game state, box score
+    const tipLisbon = (tip) => nyTime(tip).toLocaleTimeString("pt-PT", { timeZone: "Europe/Lisbon", hour: "2-digit", minute: "2-digit" });
+    const gameState = (lv) => lv.state === "dnp" ? "DNP" : lv.state === "final" ? "Final"
+      : lv.half ? "Half" : lv.quarter > 4 ? "OT" : `Q${lv.quarter || 1}`;
+    const liveBits = (p) => {
+      const lv = p.lv;
+      if (!lv || lv.state === "pre") return "";
+      const pace = p.missing ? null : p.q50 * p.bonus * (1 - shareLeft(lv));
+      const cls = pace == null || lv.state === "dnp" ? "" : lv.score >= pace ? " up" : " down";
+      const box = lv.pts == null ? "" : `${lv.pts}p ${lv.reb ?? 0}r ${lv.ast ?? 0}a`;
+      return `<div class="mid${cls}">${Math.round(lv.score)}</div>
+        <div class="range"><span class="gs${lv.state === "live" ? " on" : ""}">${gameState(lv)}</span>${box ? ` · ${box}` : ""}</div>`;
+    };
+    // a squad row; tapping a teammate's name opens their 5 cards underneath
+    const mateCards = (players) => (players || []).map((pl) => {
+      const t = bySlugT.get(pl.slug);
+      return t ? { ...t, name: pl.name, stars: pl.stars ?? null, bonus: pl.bonus, picture: pl.picture, lv: pl.live }
+        : { player_slug: pl.slug, name: pl.name, stars: pl.stars ?? null, bonus: pl.bonus, picture: pl.picture, lv: pl.live, missing: true };
+    });
+    const mateRow = (o, k, num, top = false, suffix = "") => {
+      const canOpen = !o.me && o.players?.length;
+      return `<div class="mate${o.me ? " me" : ""}${top ? " top" : ""}${!top && o.counts < 0.5 ? " out" : ""}"${canOpen ? ` onclick="tog(${k})"` : ""}>
+          <span class="who"${o.me ? ' id="mewho"' : ""}>${esc(o.user)}${suffix}</span><span class="num">${num}</span></div>
+        ${canOpen ? `<div class="mate-team" id="mt${k}"><div class="row sm">${mateCards(o.players).map(card).join("")}</div></div>` : ""}`;
+    };
+    // header for a live page: now / projected / target, and a bar (filled = now, faint = projected, tick = target)
+    const liveHead = (now, proj, tgt, nowLabel) => {
+      const scale = Math.max(tgt, proj, now) * 1.08;
+      const w = (x) => `${Math.min(100, (100 * x) / scale).toFixed(1)}%`;
+      return `<div class="cmp live">
+          <div><div class="n">${Math.round(now)}</div><div class="l">${nowLabel}</div></div>
+          <div><div class="n" style="color:${proj >= tgt ? "#7CFC9A" : "#ff8a8a"}">${Math.round(proj)}</div><div class="l">projected</div></div>
+          <div><div class="n">${tgt}</div><div class="l">target</div></div></div>
+        <div class="bar"><div class="ghost" style="width:${w(proj)}"></div><div class="fill" style="width:${w(now)}"></div>
+          <div class="tick" style="left:${w(tgt)}"></div></div>`;
+    };
+    const card = (p) => {
+      const isHome = p.home !== 0;  // home team first; his own team bright
+      const [first, second] = isHome ? [p.team, p.opp] : [p.opp, p.team];
+      const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
+      const pic = p.picture
+        ? `<img src="${esc(p.picture)}" alt="">`
+        : `<div class="noimg">${esc(p.name)}</div>`;
+      return `<div class="card">
+        ${pic}
+        <div class="badge">
+          <div class="top">${p.stars != null ? `<span class="stars">${p.stars}★</span>` : ""}${p.bonus > 1 ? `<span class="bonus">+${Math.round((p.bonus - 1) * 100)}%</span>` : ""}</div>
+          <div class="teams">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
+          ${liveBits(p) || `<div class="mid">${p.missing ? "–" : Math.round(p.q50 * p.bonus)}</div>
+          <div class="range">${p.missing ? "no range" : `${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}`}</div>
+          ${p.lv && p.lv.state === "pre" && p.tip_et ? `<div class="tip">tip ${esc(tipLisbon(p.tip_et))}</div>` : ""}
+          ${p.injury && p.injury !== "None" ? `<div class="inj">${esc(p.injury)}</div>` : ""}`}
+        </div></div>`;
+    };
+    // Sorare-like layout: two on top, three below
+    const rows = team.length ? [team.slice(0, 2), team.slice(2)] : [];
+    const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <style>
+    html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
+    :root { --cw: min(31vw, 124px, calc((100vh - 388px) * 0.31)); }  /* card width that fits one screen */
+    body.haswarn { --cw: min(31vw, 124px, calc((100vh - 416px) * 0.31)); }  /* room for the warning line */
+    body { margin:0; padding:10px 8px 24px; box-sizing:border-box; font-family:-apple-system,system-ui; color:#fff;
+           background:radial-gradient(circle at 50% 0%, #4b2a86 0%, #2a1650 45%, #160b2c 100%); min-height:100vh; }
+    ${background ? `body { background:linear-gradient(rgba(16,8,34,.45), rgba(16,8,34,.55)), url("${esc(background)}") center top / cover no-repeat, #2a1650; text-shadow:0 1px 4px rgba(0,0,0,.7); }` : ""}
+    .chance { font-size:26px; font-weight:800; text-align:center; margin-top:2px; padding:0 50px; }
+    .chance.lineup { font-size:20px; line-height:30px; white-space:nowrap; }
+    .board { font-size:13px; color:#cbbff0; text-align:center; margin:2px 0 6px; padding:0 50px; }
+    .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:2px 0 8px; }
+    .cmp .n { font-size:38px; font-weight:800; line-height:1; text-align:center; }
+    .cmp .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
+    .cmp .s { font-size:38px; font-weight:800; color:${result && expected > target ? "#7CFC9A" : "#ff8a8a"}; }
+    .row { display:flex; justify-content:center; gap:8px; margin-bottom:8px; }
+    .card { width:var(--cw); display:flex; flex-direction:column; align-items:center; }
+    .card img { width:100%; border-radius:8px; display:block; }
+    .noimg { width:100%; aspect-ratio:0.62; border-radius:8px; background:#3a2a5e; display:flex; align-items:center;
+             justify-content:center; text-align:center; font-weight:700; padding:6px; box-sizing:border-box; }
+    .badge { width:100%; margin-top:5px; background:rgba(20,12,40,.85); border-radius:10px; padding:3px 3px 4px;
+             box-sizing:border-box; text-align:center; }
+    .top { display:flex; justify-content:center; gap:6px; font-size:13px; font-weight:700; }
+    .stars { color:#ffd54a; } .bonus { color:#ffb84a; }
+    .teams { font-size:13px; margin-top:2px; } .own { font-weight:800; color:#fff; } .opp { color:#8f86a8; }
+    .v { color:#8f86a8; margin:0 5px; font-size:11px; }
+    .mid { font-size:20px; font-weight:800; margin-top:1px; line-height:1.1; }
+    .range { font-size:12px; color:#cbbff0; }
+    .inj { font-size:11px; color:#ffb84a; margin-top:2px; }
+    .warn { color:#ffb84a; text-align:center; font-size:13px; margin:6px 0; }
+    .foot { color:#9d92bd; font-size:10px; text-align:center; margin-top:4px; }
+    .pages { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; margin:0 -10px; scrollbar-width:none; }
+    .pages::-webkit-scrollbar { display:none; }
+    .page { flex:0 0 100%; scroll-snap-align:start; padding:0 10px; box-sizing:border-box; }
+    .dots { position:fixed; bottom:10px; left:0; right:0; text-align:center; font-size:9px; letter-spacing:6px; color:#9d92bd; }
+    .dots b { color:#fff; }
+    .pick { width:min(56vw, 220px, calc((100vh - 330px) * 0.62)); margin:10px auto 0; }
+    .pick .noimg { font-size:18px; }
+    .pstats { display:flex; justify-content:center; gap:22px; margin-top:12px; }
+    .pstats .n { font-size:30px; font-weight:800; line-height:1; text-align:center; }
+    .pstats .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
+    .edge { color:#7CFC9A; } .edge.neg { color:#ff8a8a; }
+    .pname { text-align:center; font-size:18px; font-weight:800; margin-top:10px; }
+    .row.sm { gap:5px; }
+    .row.sm .card { width:calc((100vw - 40px) / 5); }
+    .row.sm .top, .row.sm .teams, .row.sm .range { font-size:10px; }
+    .row.sm .v { margin:0 2px; font-size:9px; }
+    .row.sm .mid { font-size:16px; }
+    .mates { margin:6px 4px 0; font-size:12px; }
+    .mate { display:flex; justify-content:space-between; padding:4px 8px; border-radius:8px; background:rgba(20,12,40,.6); margin-bottom:3px; }
+    .mate .who { font-weight:700; } .mate .num { color:#cbbff0; }
+    .mate.out { opacity:.55; }
+    .mate.me { box-shadow: inset 0 0 0 1.5px #7CFC9A; }
+    .call { text-align:center; margin:2px auto 4px; font-size:14px; font-weight:800; padding:4px 12px; border-radius:14px; width:max-content; }
+    .call.play { background:rgba(124,252,154,.18); color:#7CFC9A; }
+    .call.skip { background:rgba(255,138,138,.18); color:#ff8a8a; }
+    .team-note { text-align:center; font-size:12px; color:#cbbff0; margin-top:4px; }
+    .swap { display:block; width:max-content; margin:10px auto 0; padding:9px 18px; border-radius:20px; background:#7CFC9A;
+            color:#160b2c; font-weight:800; font-size:15px; text-decoration:none; text-shadow:none; }
+    .swap.busy { background:#cbbff0; } .swap.err { background:#ff8a8a; }
+    .fact { position:absolute; top:50%; left:24px; right:24px; transform:translateY(-50%); text-align:center;
+            font-size:20px; line-height:1.4; font-weight:600; }
+    .fact-l { font-size:13px; color:#cbbff0; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:10px; }
+    .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
+    .mid.up { color:#7CFC9A; } .mid.down { color:#ff8a8a; }
+    .gs { font-weight:700; } .gs.on { color:#ffd54a; }
+    .tip { font-size:11px; color:#9d92bd; }
+    .cmp.live { gap:26px; }
+    .cmp.live .n { font-size:34px; }
+    .bar { position:relative; height:8px; margin:0 26px 10px; border-radius:4px; background:rgba(255,255,255,.12); }
+    .bar .ghost, .bar .fill { position:absolute; left:0; top:0; bottom:0; border-radius:4px; }
+    .bar .ghost { background:rgba(124,252,154,.28); } .bar .fill { background:#7CFC9A; }
+    .bar .tick { position:absolute; top:-4px; bottom:-4px; width:2px; margin-left:-1px; background:#fff; border-radius:1px; }
+    .mate { cursor:pointer; }
+    .mate.top { box-shadow: inset 3px 0 0 #7CFC9A; }
+    .mate.me.top { box-shadow: inset 0 0 0 1.5px #7CFC9A, inset 4px 0 0 #7CFC9A; }
+    .mate-team { display:none; margin:2px 0 8px; }
+    .mate-team.open { display:block; }
+    .row.sm .tip, .row.sm .inj { font-size:9px; }
+    .ptr { position:fixed; top:0; left:0; right:0; text-align:center; font-size:13px; color:#cbbff0; padding:6px 0;
+           transform:translateY(-40px); transition:transform .15s; z-index:5; text-shadow:none; }
+    .ptr.show { transform:translateY(0); background:rgba(22,11,44,.85); }
+  </style></head><body${warn ? ' class="haswarn"' : ""}${(() => {
+    // each row with an injury line is taller: shrink the cards so the footer stays clear of the dots
+    // (same for "tip" lines under players still to start, and the bar of the live header)
+    const tall = (p) => (p.injury && p.injury !== "None") || (p.lv && p.lv.state === "pre" && p.tip_et);
+    const injRows = rows.filter((r) => r.some(tall)).length;
+    const extra = 22 * injRows + (arcadeLive ? 30 : 0);
+    return extra ? ` style="--cw: min(31vw, 124px, calc((100vh - ${(warn ? 416 : 388) + extra}px) * 0.31))"` : "";
+  })()}>
+  <div class="ptr" id="ptr">Pull to refresh</div>
+  <div class="pages" id="pages">${noGames ? `<div class="page">
+    <div class="chance lineup">No games for today</div>
+    <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
+    <div class="fact"><div class="fact-l">Did you know?</div>${esc(PLAYER_FACTS[Math.floor(Math.random() * PLAYER_FACTS.length)])}</div>
+  </div>` : `${squad ? `<div class="page">
+    <div class="chance">${squad.play === false ? "Team" : teamLive ? `Team live: ${pct(teamLive.p)}` : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
+    <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${squad.lineups.filter((l) => !l.mine).length} lineups in</div>
+    ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
+    ${teamLive ? `${liveHead(teamLive.now, teamLive.mean, squad.target, "now (top 3)")}
+      <div class="row sm">${teamCards.map(card).join("")}</div>
+      <div class="mates">${[...teamLive.all].sort((x, y) => y.now - x.now || y.counts - x.counts).map((o, k) => mateRow(o, k,
+        `now ${Math.round(o.now)} → ${Math.round(o.mean)} · counts ${pct(o.counts)}`, o.topNow)).join("")}</div>`
+    : plan?.best ? (() => {
+      const te = Math.round(plan.best.teamMean), ts = te > squad.target ? ">" : te < squad.target ? "<" : "=";
+      return `<div class="cmp">
+        <div><div class="n">${te}</div><div class="l">expected (top 3)</div></div>
+        <div class="s" style="color:${te > squad.target ? "#7CFC9A" : "#ff8a8a"}">${ts}</div>
+        <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
+      <div class="row sm">${teamCards.map(card).join("")}</div>
+      ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
+      ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
+      <div class="mates">${[...plan.others, { user: squad.me, mean: plan.best.mean, counts: plan.best.counts, me: true }]
+        .sort((x, y) => Math.round(y.mean ?? 0) - Math.round(x.mean ?? 0) || (y.counts ?? 0) - (x.counts ?? 0))
+        .map((o, k) => mateRow(o, k, `expected ${Math.round(o.mean)} · counts ${pct(o.counts)}`, false,
+          o.me && !teamLocked && !teamSame ? " · suggested" : "")).join("")}</div>`;
+    })()
+      : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
+    ${squad.play === false ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}counts = how often that lineup is among the squad's top 3 · tap a name to see the lineup · simulated chance (no correction yet)</div>`}
+  </div>` : ""}<div class="page">
+    <div class="chance lineup">${arcadeLive ? `Live · chance ${pct(arcadeLive.p)}` : result ? `${title}: ${pct(chance)}` : "No lineup"}</div>
+    <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
+    ${arcadeLive ? liveHead(arcadeLive.now, arcadeLive.mean, target, "now") : result ? `<div class="cmp">
+        <div><div class="n">${expected}</div><div class="l">expected</div></div>
+        <div class="s">${sign}</div>
+        <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
+    ${rows.map((r) => `<div class="row">${r.map(card).join("")}</div>`).join("")}
+    ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
+    <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range" : "mid = middle score, range = 10%–90% (edition bonus included)"}<br>${esc(info)}</div>
+  </div><div class="page">
+    <div class="chance">Daily pick${pickLive ? `: ${pct(pickLive.p)}` : pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
+    <div class="board">${pickLive ? `Live · ${gameState(pickLive.lv)}${pickLive.lv.pts != null ? ` · ${pickLive.lv.pts} pts ${pickLive.lv.reb ?? 0} reb ${pickLive.lv.ast ?? 0} ast` : ""}` : pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
+    ${picker ? (() => {
+      const isHome = picker.home !== 0;
+      const [first, second] = isHome ? [picker.team, picker.opp] : [picker.opp, picker.team];
+      const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
+      return `<div class="pick">${picker.picture ? `<img src="${esc(picker.picture)}" alt="" style="width:100%;border-radius:10px;display:block">`
+          : `<div class="noimg">${esc(picker.name)}</div>`}</div>
+        <div class="pname">${esc(picker.name)}</div>
+        <div class="teams" style="text-align:center;font-size:15px;margin-top:3px">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
+        ${pickLive ? `<div class="pstats">
+          <div><div class="n${pickLive.now >= pickLive.need ? " edge" : ""}">${Math.round(pickLive.now)}</div><div class="l">now</div></div>
+          <div><div class="n" style="color:${pickLive.mean >= pickLive.need ? "#7CFC9A" : "#ff8a8a"}">${Math.round(pickLive.mean)}</div><div class="l">projected</div></div>
+          <div><div class="n">${Math.round(pickLive.need)}</div><div class="l">needed</div></div>
+        </div>` : ""}
+        <div class="pstats"${pickLive ? ' style="display:none"' : ""}>
+          <div><div class="n edge${picker.proj > MIN_PROJECTED ? "" : " neg"}">${picker.proj != null ? picker.proj.toFixed(1) : "–"}</div><div class="l">projection</div></div>
+          <div><div class="n edge${picker.edge > MIN_DAILY_PICKER ? "" : " neg"}">${picker.edge != null ? `${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : "–"}</div><div class="l">edge</div></div>
+        </div>
+        <div class="crit">${picker.meets ? `Meets both criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
+          : pickLocked ? `Below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`
+          : `Best available: below the criteria (edge &gt; ${MIN_DAILY_PICKER}, projection &gt; ${MIN_PROJECTED})`}</div>
+        ${dailyPick && !pickLocked ? `<div class="crit" id="curpick">${dailyPick.slug === picker.player_slug ? "This is your current pick ✓" : `Your current pick: ${esc(dailyPick.name)}`}</div>` : ""}
+        ${DAILY_TASK_ID && !pickLocked && picker.player_slug && dailyPick?.slug !== picker.player_slug
+          ? `<a class="swap" id="swap" href="sorare-action://swap">Change pick to ${esc(picker.name)}</a>` : ""}
+        ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
+    })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
+  </div>`}</div>
+  ${noGames ? "" : '<div class="dots" id="dots"></div>'}
+  <script>
+    const pg = document.getElementById("pages"), dots = document.getElementById("dots");
+    const n = pg.children.length, home = Math.min(n - 1, ${startPage ?? (squad && !noGames ? 1 : 0)});  // Arcade page, or where you were before a refresh
+    const draw = (k) => { if (!dots) return; dots.innerHTML = Array.from({ length: n }, (_, j) => j === k ? "<b>●</b>" : "●").join(" "); };
+    const goHome = () => { pg.style.scrollSnapType = "none"; pg.scrollLeft = home * pg.clientWidth; pg.style.scrollSnapType = ""; draw(home); };
+    goHome();
+    window.addEventListener("load", goHome);
+    pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
+    // tap a teammate's name: show or hide their lineup
+    function tog(k) { const e = document.getElementById("mt" + k); if (e) e.classList.toggle("open"); }
+    // pull down from the top of a page to refresh (only then: nothing reloads by itself)
+    const ptr = document.getElementById("ptr");
+    let y0 = null, pulled = false, busy = false;
+    document.addEventListener("touchstart", (e) => { y0 = window.scrollY <= 0 && !busy ? e.touches[0].clientY : null; pulled = false; }, { passive: true });
+    document.addEventListener("touchmove", (e) => {
+      if (y0 == null) return;
+      const dy = e.touches[0].clientY - y0;
+      if (dy > 20) { ptr.classList.add("show"); pulled = dy > 90; ptr.textContent = pulled ? "Release to refresh" : "Pull to refresh"; }
+      else { ptr.classList.remove("show"); pulled = false; }
+    }, { passive: true });
+    document.addEventListener("touchend", () => {
+      if (y0 == null) return;
+      y0 = null;
+      if (!pulled) { ptr.classList.remove("show"); return; }
+      busy = true; ptr.textContent = "Refreshing…";
+      location.href = "sorare-action://refresh?p=" + Math.round(pg.scrollLeft / pg.clientWidth);
+    });
+  </script>
+  </body></html>`;
+    const wv = existingWv || new WebView();
+    let swapping = false;
+    let submittingTeam = false;
+    let refreshing = false;
+    wv.shouldAllowRequest = (req) => {
+      const u = String(req.url);
+      if (u.startsWith("sorare-action://refresh")) {
+        if (!refreshing) {
+          refreshing = true;
+          const page = parseInt((u.match(/p=(\d+)/) || [])[1] ?? "0", 10);
+          (async () => {
+            try { await run(page, wv); } catch (e) {
+              console.log("Refresh failed: " + e.message);
+              await wv.evaluateJavaScript(`(() => { const p = document.getElementById("ptr"); if (p) p.textContent = ${JSON.stringify("Couldn't refresh: " + e.message.slice(0, 60))}; return 1; })()`).catch(() => {});
+              refreshing = false;
+            }
+          })();
+        }
+        return false;
+      }
+      if (String(req.url).startsWith("sorare-action://team")) {
+        if (!submittingTeam && showTeamSubmit) {
+          submittingTeam = true;
+          (async () => {
+            const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
+            await set("Submitting…", "busy");
+            try {
+              await submitSquadLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => pool[i]));
+              await wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) b.remove();
+                const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓";
+                const w = document.getElementById("mewho"); if (w) w.textContent = ${JSON.stringify(squad.me)}; return 1; })()`).catch(() => {});
+              console.log("Team lineup submitted");
+            } catch (e) {
+              await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
+              submittingTeam = false;
+            }
+          })();
+        }
+        return false;
+      }
+      if (!String(req.url).startsWith("sorare-action://swap")) return true;
+      if (!swapping && picker) {
+        swapping = true;
         (async () => {
-          const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
-          await set("Submitting…", "busy");
+          const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("swap"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
+          await set("Changing pick…", "busy");
           try {
-            await submitSquadLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => pool[i]));
-            await wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) b.remove();
-              const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓";
-              const w = document.getElementById("mewho"); if (w) w.textContent = ${JSON.stringify(squad.me)}; return 1; })()`).catch(() => {});
-            console.log("Team lineup submitted");
+            const name = await changeDailyPick(picker.player_slug);
+            await wv.evaluateJavaScript(`(() => { const b = document.getElementById("swap"); if (b) b.remove();
+              const c = document.getElementById("curpick"); if (c) c.textContent = "This is your current pick ✓"; return 1; })()`).catch(() => {});
+            console.log(`Daily pick changed to ${name}`);
           } catch (e) {
-            await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
-            submittingTeam = false;
+            await set(`Couldn't change: ${e.message}`.slice(0, 80), "err");
+            swapping = false;
           }
         })();
       }
       return false;
-    }
-    if (!String(req.url).startsWith("sorare-action://swap")) return true;
-    if (!swapping && picker) {
-      swapping = true;
-      (async () => {
-        const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("swap"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
-        await set("Changing pick…", "busy");
-        try {
-          const name = await changeDailyPick(picker.player_slug);
-          await wv.evaluateJavaScript(`(() => { const b = document.getElementById("swap"); if (b) b.remove();
-            const c = document.getElementById("curpick"); if (c) c.textContent = "This is your current pick ✓"; return 1; })()`).catch(() => {});
-          console.log(`Daily pick changed to ${name}`);
-        } catch (e) {
-          await set(`Couldn't change: ${e.message}`.slice(0, 80), "err");
-          swapping = false;
-        }
-      })();
-    }
-    return false;
-  };
-  await wv.loadHTML(html);
-  await wv.present(false);
+    };
+    await wv.loadHTML(html);
+    if (!existingWv) await wv.present(false);
+  }
+  RUN_LINES = noGames ? ["No games for today", boardLine.replace(" · lineup already set", "")] : lines;
 }
-Script.setShortcutOutput((noGames ? ["No games for today", boardLine.replace(" · lineup already set", "")] : lines).join("\n"));
+await run(null, null);
+Script.setShortcutOutput(RUN_LINES.join("\n"));
 Script.complete();
