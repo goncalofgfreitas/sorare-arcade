@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261227.2150";
+const SCRIPT_VERSION = "20261227.2346";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -182,7 +182,7 @@ async function fetchBackground() {
 // ---------- Live scores (Sorare) ----------
 // Extra fields asked for each lineup player; if Sorare refuses them, the query is retried without them.
 const LIVE_FIELDS = `score scoreStatus
-  game { id statusTyped ... on GameOfBasketball { quarter isHalftime } }
+  game { id statusTyped homeScore awayScore ... on GameOfBasketball { quarter isHalftime } }
   playerGameScore { anyPlayerGameStats { ... on PlayerGameStatsBasketball { points rebounds assists minsPlayed } } }`;
 async function gqlLive(withLive, withoutLive, label) {
   try { return await gql(withLive); } catch (e) {
@@ -201,16 +201,22 @@ function parseLive(a) {
   else if (gs === "played") state = ss === "DID_NOT_PLAY" ? "dnp" : "final";
   else if (!gs && (ss === "FINAL" || ss === "REVIEWING")) state = "final";
   if (a.anyPlayer?.displayName) console.log(`live: ${a.anyPlayer.displayName} game=${gs} q=${g.quarter ?? "?"} score=${ss} -> ${state}`);
-  return { state, score: a.score || 0, quarter: g.quarter || 0, half: !!g.isHalftime,
+  const diff = g.homeScore != null && g.awayScore != null ? Math.abs(g.homeScore - g.awayScore) : null;
+  return { state, score: a.score || 0, quarter: g.quarter || 0, half: !!g.isHalftime, diff,
+    homeScore: g.homeScore ?? null, awayScore: g.awayScore ?? null,
     pts: st.points, reb: st.rebounds, ast: st.assists, min: st.minsPlayed };
 }
 // share of the game still to play, from the quarter (no clock in the API): Q1 ≈ 0.875 … Q4 ≈ 0.125
+// a blowout late on: starters usually sit the rest of the way (20+ points in the 3rd, 15+ in the 4th)
+const isBlowout = (lv) => !!lv && lv.state === "live" && lv.diff != null && !lv.half &&
+  ((lv.quarter === 3 && lv.diff >= 20) || (lv.quarter >= 4 && lv.diff >= 15));
 function shareLeft(lv) {
   if (!lv || lv.state === "pre") return 1;
   if (lv.state !== "live") return 0;
   if (lv.half) return 0.5;
   const q = lv.quarter || 1;
-  return q > 4 ? 0.03 : Math.max(0.03, 1 - (q - 0.5) / 4);
+  const s = q > 4 ? 0.03 : Math.max(0.03, 1 - (q - 0.5) / 4);
+  return isBlowout(lv) ? s * 0.6 : s;   // fewer minutes left for him in a blowout
 }
 const isLiveOn = (players) => !!players && players.some((p) => p.live && p.live.state !== "pre");
 
@@ -1018,7 +1024,7 @@ async function run(startPage, existingWv) {
       const canOpen = o.players?.length;
       return `<div class="mate${o.me ? " me" : ""}${top ? " top" : ""}"${canOpen ? ` onclick="tog(${k})"` : ""}>
           <span class="who"${o.me ? ' id="mewho"' : ""}>${esc(o.user)}${suffix}</span><span class="num">${num}</span></div>
-        ${canOpen ? `<div class="mate-team" id="mt${k}"><div class="row sm">${mateCards(o.players).map(card).join("")}</div></div>` : ""}`;
+        ${canOpen ? `<div class="mate-team" id="mt${k}"><div class="row sm">${mateCards(o.players).map((c) => card(c, o.me ? "team" : "mate")).join("")}</div></div>` : ""}`;
     };
     // header for a live page: now / projected / target, and a bar (filled = now, faint = projected, tick = target)
     const liveHead = (now, proj, tgt, nowLabel) => {
@@ -1031,14 +1037,16 @@ async function run(startPage, existingWv) {
         <div class="bar"><div class="ghost" style="width:${w(proj)}"></div><div class="fill" style="width:${w(now)}"></div>
           <div class="tick" style="left:${w(tgt)}"></div></div>`;
     };
-    const card = (p) => {
+    const REG = [];   // every card drawn on the page, with where it was drawn
+    const card = (p, ctx = "mate") => {
+      const id = REG.push({ p, ctx }) - 1;
       const isHome = p.home !== 0;  // home team first; his own team bright
       const [first, second] = isHome ? [p.team, p.opp] : [p.opp, p.team];
       const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
       const pic = p.picture
         ? `<img src="${esc(p.picture)}" alt="">`
         : `<div class="noimg">${esc(p.name)}</div>`;
-      return `<div class="card">
+      return `<div class="card" onclick="pp(${id})">
         ${pic}
         <div class="badge">
           <div class="top">${p.stars != null ? `<span class="stars">${p.stars}★</span>` : ""}${p.bonus > 1 ? `<span class="bonus">+${Math.round((p.bonus - 1) * 100)}%</span>` : ""}</div>
@@ -1049,6 +1057,158 @@ async function run(startPage, existingWv) {
           ${p.injury && p.injury !== "None" ? `<div class="inj">${esc(p.injury)}</div>` : ""}`}
         </div></div>`;
     };
+    // ---------- Player panel (opens when you tap a card) ----------
+    // Only what Sorare doesn't show: his range, chances at the numbers that matter, who expects what,
+    // his chance to play, his value to your lineup and the risks around him; live: where he's heading.
+    const round5 = (x) => Math.max(5, Math.round(x / 5) * 5);
+    const quant = (arr, q) => { const s = Float64Array.from(arr).sort(); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
+    const shareAt = (sims, x) => { let h = 0; for (let i = 0; i < sims.length; i++) if (sims[i] >= x) h++; return h / sims.length; };
+    const rawOf = (p) => (p.q50 != null ? p : bySlugT.get(p.player_slug)) || null;
+    // his score from here on each simulated night, card bonus included (the same draws the live page uses)
+    const liveSimsOf = (slug, bonus, lv) => {
+      const base = baseSim(slug), share = shareLeft(lv), sc = lv ? lv.score : 0, out = new Float64Array(LIVE_N);
+      for (let i = 0; i < LIVE_N; i++) out[i] = sc + (base && share > 0 ? base[i] * bonus * share : 0);
+      return out;
+    };
+    const lineupOf = (e) => e.ctx === "arcade" ? team : e.ctx === "team" ? teamCards : null;
+    const squadUsers = (slug) => (squad?.lineups || []).filter((l) => (l.players || []).some((x) => x.slug === slug))
+      .map((l) => (l.mine ? "you" : l.user));
+    const box = (inner, style = "") => `<div class="pbox" style="${style}">${inner}</div>`;
+    const stat = (n, l, color = "") => `<div><div class="pn"${color ? ` style="color:${color}"` : ""}>${n}</div><div class="pl">${esc(l)}</div></div>`;
+    const bar = (lo, hi, mid, scaleMax, marks = []) => {
+      const w = (x) => `${Math.max(0, Math.min(100, (100 * x) / scaleMax)).toFixed(1)}%`;
+      return `<div class="pbar"><div class="pbar-track"></div>
+        <div class="pbar-band" style="left:${w(lo)};width:calc(${w(hi)} - ${w(lo)})"></div>
+        ${mid != null ? `<div class="pbar-mid" style="left:${w(mid)}"></div>` : ""}
+        ${marks.map((m) => `<div class="pbar-mark" style="left:${w(m.x)};background:${m.color}"></div>`).join("")}</div>`;
+    };
+
+    function panelHtml(e) {
+      const p = e.p, t = rawOf(p) || p, slug = p.player_slug, b = p.bonus ?? 1, lv = p.lv;
+      const isHome = t.home !== 0;
+      const live = lv && lv.state !== "pre";
+      const lineup = lineupOf(e);
+      const others = lineup ? lineup.filter((r) => r.player_slug !== slug) : [];
+      const users = squadUsers(slug);
+      const proj = liveProj?.get(slug) ?? p.proj ?? null;
+      const avg10 = p.avg10 ?? cards.find((c) => c?.anyPlayer?.slug === slug)?.anyPlayer?.averageScore ?? null;
+      const pickNeed = avg10 != null ? Math.max(avg10 + MIN_DAILY_PICKER, MIN_PROJECTED) : null;
+      const sameGame = others.filter((r) => r.team === t.team || r.team === t.opp).length;
+      const score = lv && lv.homeScore != null ? (isHome ? `${t.team} ${lv.homeScore}–${lv.awayScore} ${t.opp}` : `${t.opp} ${lv.homeScore}–${lv.awayScore} ${t.team}`) : "";
+      let h = `<div class="phead">
+          ${p.picture ? `<img src="${esc(p.picture)}" alt="">` : `<div class="pimg">${esc((p.name || "?").split(" ").map((w) => w[0]).join("").slice(0, 2))}</div>`}
+          <div class="pwho"><h2>${esc(p.name || "")}</h2>
+            <div class="psub"><b>${esc(t.team || "")}</b> v ${esc(t.opp || "")}${live ? ` · <span class="gs on">${gameState(lv)}</span>${score ? ` · ${esc(score)}` : ""}` : t.tip_et ? ` · tip ${esc(tipLisbon(t.tip_et))}` : ""}</div>
+            <div class="psub" style="color:#ffd54a;font-weight:700">${p.stars != null ? `${p.stars}★ ` : ""}${b > 1 ? `+${Math.round((b - 1) * 100)}%` : ""}
+              <span style="color:#cbbff0;font-weight:500">${t.injury && t.injury !== "None" ? `· ${esc(t.injury)}` : "· no injury listed"}</span></div></div>
+          <button class="pclose" aria-label="Close" onclick="closePanel()">✕</button></div>`;
+      if (t.q50 == null) return h + box(`<div class="pl">No range for him tonight (not in the model)</div>`);
+
+      if (!live) {
+        // ---- before the game
+        const sims = simulatePlayer({ ...t, bonus: b }, N_SIMS);
+        const need = lineup && e.ctx === "arcade" ? Math.max(0, target - others.reduce((a, r) => a + r.q50 * r.bonus, 0)) : null;
+        const lo = t.q10 * b, hi = t.q90 * b, mid = t.q50 * b, top = Math.max(hi, need ?? 0) * 1.12;
+        h += box(`<div class="prow"><span>His range tonight</span><span>mid <b>${Math.round(mid)}</b></span></div>
+          ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a" }] : [])}
+          <div class="prow pl"><span>${Math.round(lo)} low</span>${need ? `<span style="color:#ffd54a">your lineup needs ${Math.round(need)}</span>` : ""}<span>${Math.round(hi)} high</span></div>`);
+        const ths = [...new Set([round5(t.q25 * b), need ? Math.round(need) : round5(mid), round5(t.q75 * b)])].sort((x, y) => x - y);
+        const cells = ths.map((x) => stat(pct(shareAt(sims, x)), x === Math.round(need ?? -1) ? `${x}+ needed` : `${x}+`));
+        if (pickNeed != null) {
+          const ps = simulatePlayer({ ...t, bonus: 1 }, N_SIMS);   // the daily pick uses a common card
+          cells.push(stat(pct(shareAt(ps, pickNeed)), `daily pick (${Math.round(pickNeed)})`));
+        }
+        h += `<div class="pgrid" style="grid-template-columns:repeat(${cells.length},minmax(0,1fr))">${cells.map((c) => box(c, "text-align:center;padding:9px 4px")).join("")}</div>`;
+        const mm = t.model_mean;
+        let note = "";
+        if (mm != null && proj != null && avg10 != null) {
+          if (mm > avg10 + 6 && proj > avg10 + 6) note = "Both projections are well above his recent form";
+          else if (mm < avg10 - 6 && proj < avg10 - 6) note = "Both projections are well below his recent form";
+          else if (Math.abs(mm - proj) > 6) note = "Our model and Rotowire disagree: the range is less certain";
+        }
+        h += box(`<div class="pl" style="margin-bottom:6px">Who expects what (no card bonus)</div>
+          <div class="pgrid c3">${stat(mm != null ? Math.round(mm) : "–", "our model")}${stat(proj != null ? Math.round(proj) : "–", "Rotowire")}${stat(avg10 != null ? Math.round(avg10) : "–", "his last 10")}</div>
+          ${note ? `<div class="pnote">${note}</div>` : ""}`);
+        h += box(`<div class="prow">${stat(t.p_plays != null ? pct(t.p_plays) : "–", "chance he plays")}<div style="text-align:right">${stat(t.exp_min != null ? `${Math.round(t.exp_min)} min` : "–", "projected minutes")}</div></div>`);
+        if (e.ctx === "arcade" && !subLocked && result) h += box(`<div class="pl">His value to your Arcade lineup</div><div id="pv" class="pv">Working out the best swap…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
+        const risks = [];
+        if (lineup && sameGame >= 2) risks.push(`<span class="pw">!</span>${sameGame + 1} of your ${lineup.length} players are in ${esc(t.team)} v ${esc(t.opp)}: one blowout hits them all`);
+        if (users.length) risks.push(`<span class="pd">◦</span>In ${users.length} squad lineup${users.length > 1 ? "s" : ""} (${esc(users.join(", "))})${e.ctx === "team" && users.filter((u) => u !== "you").length ? ": your copy adds less to the Team" : ""}`);
+        if (risks.length) h += `<div class="prisk">${risks.map((r) => `<div>${r}</div>`).join("")}</div>`;
+        return h;
+      }
+
+      // ---- during the game
+      const sims = liveSimsOf(slug, b, lv);
+      const now = lv.score, fin = sims.reduce((a, x) => a + x, 0) / LIVE_N;
+      const pace = t.q50 * b * (1 - shareLeft(lv));
+      const ahead = now - pace;
+      h += `<div class="pgrid c3">${box(stat(Math.round(now), "now", ahead >= 0 ? "#7CFC9A" : "#ff8a8a"), "text-align:center;padding:10px 4px")}
+        ${box(stat(lv.state === "live" ? Math.round(fin) : Math.round(now), lv.state === "live" ? "likely final" : "final"), "text-align:center;padding:10px 4px")}
+        ${box(stat(`${ahead >= 0 ? "+" : "−"}${Math.round(Math.abs(ahead))}`, ahead >= 0 ? "ahead of pace" : "behind pace", ahead >= 0 ? "#7CFC9A" : "#ff8a8a"), "text-align:center;padding:10px 4px")}</div>`;
+      if (lv.state === "live") {
+        const lo = quant(sims, 0.1), hi = quant(sims, 0.9), top = Math.max(hi, t.q90 * b) * 1.1;
+        h += box(`<div class="prow"><span>Where he finishes from here</span><span>before tip: ${Math.round(t.q10 * b)}–${Math.round(t.q90 * b)}</span></div>
+          ${bar(lo, hi, fin, top, [{ x: now, color: "#7CFC9A" }])}
+          <div class="prow pl"><span>now ${Math.round(now)}</span><span>likely ${Math.round(lo)}–${Math.round(hi)}</span></div>`);
+        const xs = [...new Set([quant(sims, 0.2), fin, quant(sims, 0.8)].map(Math.round))];
+        if (e.ctx === "arcade" && arcadeLive) {
+          const rest = arcadeLive.sims.map((x, i) => x - sims[i]);
+          const cs = xs.map((x) => shareAt(rest.map((r) => r + x), target));
+          h += box(`<div class="pl" style="margin-bottom:6px">Your Arcade chance if he finishes on…</div>
+            <div class="pgrid c${xs.length}">${xs.map((x, k) => stat(pct(cs[k]), String(x), k === 0 ? "#ff8a8a" : k === xs.length - 1 ? "#7CFC9A" : "")).join("")}</div>`);
+        }
+        if (isBlowout(lv)) h += box(`<div style="font-weight:700;color:#ffd54a">Blowout watch · ${lv.diff}-point game</div>
+          <div class="pnote" style="color:#e6defa">Starters often rest from here at this margin. His likely final already allows for fewer minutes.</div>`, "border:1px solid rgba(255,213,74,.4);background:rgba(255,213,74,.08)");
+        if (teamLive && users.length) {
+          // squad's chance with his score fixed low or high, in every lineup that has him
+          const rawLo = quant(sims, 0.2) / b, rawHi = quant(sims, 0.8) / b;
+          const sq = [rawLo, rawHi].map((R) => {
+            const tots = teamLive.all.map((l) => {
+              const me = (l.players || []).find((x) => x.slug === slug);
+              if (!me) return l.sims;
+              const his = liveSimsOf(slug, me.bonus, me.live);
+              return l.sims.map((x, i) => x - his[i] + R * me.bonus);
+            });
+            let hit = 0;
+            for (let i = 0; i < LIVE_N; i++) {
+              const v = tots.map((s) => s[i]).sort((a, c) => c - a);
+              if (v[0] + (v[1] ?? 0) + (v[2] ?? 0) >= squad.target) hit++;
+            }
+            return hit / LIVE_N;
+          });
+          h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>
+            <div class="pnote" style="color:#e6defa">Squad chance <b style="color:#7CFC9A">${pct(sq[1])}</b> if he finishes on ${Math.round(rawHi * b)} · <b style="color:#ff8a8a">${pct(sq[0])}</b> on ${Math.round(rawLo * b)}</div>`);
+        }
+      } else if (users.length) {
+        h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>`);
+      }
+      return h;
+    }
+
+    // his value to your suggested Arcade lineup: chance with him vs the best card that could take his place
+    function bestSwap(e) {
+      const lineupIdx = result.team, slug = e.p.player_slug;
+      const j = lineupIdx.find((i) => pool[i].player_slug === slug);
+      if (j == null) return null;
+      const rest = lineupIdx.filter((i) => i !== j);
+      const half = (r) => Math.round(r.stars * 2);
+      const used = rest.reduce((a, i) => a + half(pool[i]), 0);
+      const cache = new Map();
+      const sim = (i) => { if (!cache.has(i)) cache.set(i, simulatePlayer(pool[i], N_SIMS)); return cache.get(i); };
+      const base = new Float64Array(N_SIMS);
+      for (const i of rest) { const s = sim(i); for (let k = 0; k < N_SIMS; k++) base[k] += s[k]; }
+      const chanceWith = (i) => { const s = sim(i); let hit = 0; for (let k = 0; k < N_SIMS; k++) if (base[k] + s[k] >= target) hit++; return hit / N_SIMS; };
+      const cal = (x) => tonight.calibration ? correctedChance(x, target, tonight.calibration) : x;
+      const withHim = chanceWith(j);
+      let best = null;
+      pool.forEach((r, i) => {
+        if (lineupIdx.includes(i) || used + half(r) > MAX_HALF_STARS) return;
+        const c = chanceWith(i);
+        if (!best || c > best.c) best = { i, c };
+      });
+      return { withHim: cal(withHim), swap: best ? { name: pool[best.i].name, c: cal(best.c) } : null };
+    }
     // Sorare-like layout: two on top, three below
     const rows = team.length ? [team.slice(0, 2), team.slice(2)] : [];
     const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -1133,6 +1293,34 @@ async function run(startPage, existingWv) {
     .ptr { position:fixed; top:0; left:0; right:0; text-align:center; font-size:13px; color:#cbbff0; padding:6px 0;
            transform:translateY(-40px); transition:transform .15s; z-index:5; text-shadow:none; }
     .ptr.show { transform:translateY(0); background:rgba(22,11,44,.85); }
+    .card, .pick { cursor:pointer; }
+    .pov { position:fixed; inset:0; background:rgba(10,4,24,.6); z-index:20; display:none; }
+    .pov.open { display:block; }
+    .psheet { position:absolute; left:0; right:0; bottom:0; max-height:calc(100vh - 40px); overflow-y:auto; background:#1c0f38;
+              border-radius:20px 20px 0 0; padding:12px 16px 28px; box-sizing:border-box; display:flex; flex-direction:column; gap:10px;
+              box-shadow:0 -8px 30px rgba(0,0,0,.45); text-shadow:none; }
+    .psheet .grab { width:40px; height:5px; border-radius:3px; background:rgba(255,255,255,.25); align-self:center; flex-shrink:0; }
+    .phead { display:flex; gap:12px; align-items:center; }
+    .phead img, .pimg { width:54px; border-radius:7px; flex-shrink:0; }
+    .pimg { height:74px; background:linear-gradient(160deg,#e9d9a6,#b9a46a); color:#3a2a10; font-weight:800; display:flex; align-items:center; justify-content:center; }
+    .pwho { flex:1; min-width:0; } .pwho h2 { margin:0 0 3px; font-size:20px; }
+    .psub { font-size:13px; color:#cbbff0; margin-top:2px; } .psub b { color:#fff; }
+    .pclose { width:44px; height:44px; border-radius:22px; border:0; background:rgba(255,255,255,.12); color:#fff; font-size:18px; flex-shrink:0; }
+    .pbox { background:rgba(255,255,255,.06); border-radius:13px; padding:11px 13px; }
+    .prow { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12px; color:#cbbff0; }
+    .prow b { color:#fff; }
+    .pgrid { display:grid; gap:8px; } .pgrid.c2 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .pgrid.c3 { grid-template-columns:repeat(3,minmax(0,1fr)); text-align:center; }
+    .pn { font-size:20px; font-weight:800; color:#fff; } .pl { font-size:11px; color:#cbbff0; }
+    .pnote { font-size:12px; color:#ffd54a; margin-top:6px; }
+    .pv { font-size:15px; font-weight:700; margin-top:4px; }
+    .pbar { position:relative; height:22px; margin:6px 0; }
+    .pbar-track { position:absolute; left:0; right:0; top:9px; height:4px; border-radius:2px; background:rgba(255,255,255,.12); }
+    .pbar-band { position:absolute; top:6px; height:10px; border-radius:5px; background:rgba(124,252,154,.45); }
+    .pbar-mid { position:absolute; top:1px; width:3px; height:20px; margin-left:-1px; border-radius:2px; background:#fff; }
+    .pbar-mark { position:absolute; top:0; width:2px; height:22px; margin-left:-1px; }
+    .prisk { display:flex; flex-direction:column; gap:6px; font-size:13px; color:#e6defa; }
+    .prisk span { font-weight:700; margin-right:7px; } .pw { color:#ffd54a; } .pd { color:#cbbff0; }
   </style></head><body${warn ? ' class="haswarn"' : ""}${(() => {
     // each row with an injury line is taller: shrink the cards so the footer stays clear of the dots
     // (same for "tip" lines under players still to start, and the bar of the live header)
@@ -1142,6 +1330,7 @@ async function run(startPage, existingWv) {
     return extra ? ` style="--cw: min(31vw, 124px, calc((100vh - ${(warn ? 416 : 388) + extra}px) * 0.31))"` : "";
   })()}>
   <div class="ptr" id="ptr">Pull to refresh</div>
+  <div class="pov" id="pov" onclick="if (event.target === this) closePanel()"><div class="psheet" id="psheet"></div></div>
   <div class="pages" id="pages">${noGames ? `<div class="page">
     <div class="chance lineup">No games for today</div>
     <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
@@ -1151,7 +1340,7 @@ async function run(startPage, existingWv) {
     <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${squad.lineups.filter((l) => !l.mine).length} lineups in</div>
     ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
     ${teamLive ? `${liveHead(teamLive.now, teamLive.mean, squad.target, "now (top 3)")}
-      <div class="row sm">${teamCards.map(card).join("")}</div>
+      <div class="row sm">${teamCards.map((c) => card(c, "team")).join("")}</div>
       <div class="mates">${[...teamLive.all].sort((x, y) => y.now - x.now || y.counts - x.counts).map((o, k) => mateRow(o, k,
         `now ${Math.round(o.now)} → ${Math.round(o.mean)}`, o.topNow)).join("")}</div>`
     : plan?.best ? (() => {
@@ -1160,7 +1349,7 @@ async function run(startPage, existingWv) {
         <div><div class="n">${te}</div><div class="l">expected (top 3)</div></div>
         <div class="s" style="color:${te > squad.target ? "#7CFC9A" : "#ff8a8a"}">${ts}</div>
         <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
-      <div class="row sm">${teamCards.map(card).join("")}</div>
+      <div class="row sm">${teamCards.map((c) => card(c, "team")).join("")}</div>
       ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
       ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
       <div class="mates">${[...plan.others, ...(myTeamRows.length ? [{ user: squad.me, me: true, counts: 0,
@@ -1179,7 +1368,7 @@ async function run(startPage, existingWv) {
         <div><div class="n">${expected}</div><div class="l">expected</div></div>
         <div class="s">${sign}</div>
         <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
-    ${rows.map((r) => `<div class="row">${r.map(card).join("")}</div>`).join("")}
+    ${rows.map((r) => `<div class="row">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
     ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
     <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range" : "mid = middle score, range = 10%–90% (edition bonus included)"}<br>${esc(info)}</div>
   </div><div class="page">
@@ -1189,7 +1378,8 @@ async function run(startPage, existingWv) {
       const isHome = picker.home !== 0;
       const [first, second] = isHome ? [picker.team, picker.opp] : [picker.opp, picker.team];
       const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code)}</span>`;
-      return `<div class="pick">${picker.picture ? `<img src="${esc(picker.picture)}" alt="" style="width:100%;border-radius:10px;display:block">`
+      const pickId = REG.push({ p: { ...picker, bonus: 1, lv: pickLive ? pickLive.lv : dailyPick?.live }, ctx: "pick" }) - 1;
+      return `<div class="pick" onclick="pp(${pickId})">${picker.picture ? `<img src="${esc(picker.picture)}" alt="" style="width:100%;border-radius:10px;display:block">`
           : `<div class="noimg">${esc(picker.name)}</div>`}</div>
         <div class="pname">${esc(picker.name)}</div>
         <div class="teams" style="text-align:center;font-size:15px;margin-top:3px">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
@@ -1222,10 +1412,19 @@ async function run(startPage, existingWv) {
     pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
     // tap a teammate's name: show or hide their lineup
     function tog(k) { const e = document.getElementById("mt" + k); if (e) e.classList.toggle("open"); }
+    // tap a card: the script works out that player's panel and slides it in
+    function pp(i) { location.href = "sorare-action://player?i=" + i; }
+    function showPanel(html) {
+      const s = document.getElementById("psheet");
+      s.innerHTML = '<div class="grab"></div>' + html; s.scrollTop = 0;
+      document.getElementById("pov").classList.add("open");
+    }
+    function setPv(html) { const e = document.getElementById("pv"); if (e) e.innerHTML = html; }
+    function closePanel() { document.getElementById("pov").classList.remove("open"); }
     // pull down from the top of a page to refresh (only then: nothing reloads by itself)
     const ptr = document.getElementById("ptr");
     let y0 = null, pulled = false, busy = false;
-    document.addEventListener("touchstart", (e) => { y0 = window.scrollY <= 0 && !busy ? e.touches[0].clientY : null; pulled = false; }, { passive: true });
+    document.addEventListener("touchstart", (e) => { y0 = window.scrollY <= 0 && !busy && !document.getElementById("pov").classList.contains("open") ? e.touches[0].clientY : null; pulled = false; }, { passive: true });
     document.addEventListener("touchmove", (e) => {
       if (y0 == null) return;
       const dy = e.touches[0].clientY - y0;
@@ -1247,6 +1446,23 @@ async function run(startPage, existingWv) {
     let refreshing = false;
     wv.shouldAllowRequest = (req) => {
       const u = String(req.url);
+      if (u.startsWith("sorare-action://player")) {
+        const e = REG[parseInt((u.match(/i=(\d+)/) || [])[1] ?? "-1", 10)];
+        if (e) (async () => {
+          let html;
+          try { html = panelHtml(e); } catch (err) { html = `<div class="pbox pl">Couldn't work out this player: ${esc(err.message)}</div>`; console.log("Panel: " + err.stack); }
+          await wv.evaluateJavaScript(`showPanel(${JSON.stringify(html)}); 1`).catch(() => {});
+          if (html.includes('id="pv"')) {
+            const v = (() => { try { return bestSwap(e); } catch (err) { console.log("Swap: " + err.message); return null; } })();
+            const txt = !v ? "Couldn't work it out"
+              : v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best swap ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
+                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "The swap would be better: the suggestion keeps him for the lineup as a whole" : `Keeping him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
+              : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other card fits the 16 stars`;
+            await wv.evaluateJavaScript(`setPv(${JSON.stringify(txt)}); 1`).catch(() => {});
+          }
+        })();
+        return false;
+      }
       if (u.startsWith("sorare-action://refresh")) {
         if (!refreshing) {
           refreshing = true;
