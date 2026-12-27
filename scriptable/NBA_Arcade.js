@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261227.2346";
+const SCRIPT_VERSION = "20261227.2357";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1076,11 +1076,30 @@ async function run(startPage, existingWv) {
     const box = (inner, style = "") => `<div class="pbox" style="${style}">${inner}</div>`;
     const stat = (n, l, color = "") => `<div><div class="pn"${color ? ` style="color:${color}"` : ""}>${n}</div><div class="pl">${esc(l)}</div></div>`;
     const bar = (lo, hi, mid, scaleMax, marks = []) => {
-      const w = (x) => `${Math.max(0, Math.min(100, (100 * x) / scaleMax)).toFixed(1)}%`;
-      return `<div class="pbar"><div class="pbar-track"></div>
-        <div class="pbar-band" style="left:${w(lo)};width:calc(${w(hi)} - ${w(lo)})"></div>
-        ${mid != null ? `<div class="pbar-mid" style="left:${w(mid)}"></div>` : ""}
-        ${marks.map((m) => `<div class="pbar-mark" style="left:${w(m.x)};background:${m.color}"></div>`).join("")}</div>`;
+      const pc = (x) => Math.max(0, Math.min(100, (100 * x) / scaleMax));
+      const w = (x) => `${pc(x).toFixed(1)}%`;
+      const at = (x) => `${Math.max(7, Math.min(93, pc(x))).toFixed(1)}%`;   // labels stay on screen
+      // label rows: mid above the bar, low and high below it; each mark takes the first row where it
+      // doesn't crowd another label (above, below, or a second row above)
+      const rows = { up: mid != null ? [pc(mid)] : [], dn: [pc(lo), pc(hi)], up2: [] };
+      const free = (row, x) => rows[row].every((y) => Math.abs(y - x) >= 24);
+      const placed = marks.map((m) => {
+        const x = pc(m.x), row = ["up", "dn", "up2"].find((r) => free(r, x)) || "up2";
+        rows[row].push(x);
+        return { ...m, row };
+      });
+      const two = placed.some((m) => m.row === "up2");
+      const off = two ? 17 : 0;   // room for the second row
+      const top = { up2: 0, up: off, dn: off + 42 };
+      const lab = (x, text, row, color = "") => `<span class="plab" style="top:${top[row]}px;left:${at(x)}${color ? `;color:${color}` : ""}">${text}</span>`;
+      return `<div class="pbar" style="height:${58 + off}px">
+        ${mid != null ? lab(mid, `<b>${Math.round(mid)}</b> mid`, "up") : ""}
+        ${placed.map((m) => lab(m.x, m.label, m.row, m.color)).join("")}
+        <div class="pbar-track" style="top:${27 + off}px"></div>
+        <div class="pbar-band" style="top:${24 + off}px;left:${w(lo)};width:calc(${w(hi)} - ${w(lo)})"></div>
+        ${mid != null ? `<div class="pbar-mid" style="top:${19 + off}px;left:${w(mid)}"></div>` : ""}
+        ${placed.map((m) => `<div class="pbar-mark" style="top:${18 + off}px;left:${w(m.x)};background:${m.color}"></div>`).join("")}
+        ${lab(lo, `${Math.round(lo)} low`, "dn")}${lab(hi, `${Math.round(hi)} high`, "dn")}</div>`;
     };
 
     function panelHtml(e) {
@@ -1109,12 +1128,11 @@ async function run(startPage, existingWv) {
         const sims = simulatePlayer({ ...t, bonus: b }, N_SIMS);
         const need = lineup && e.ctx === "arcade" ? Math.max(0, target - others.reduce((a, r) => a + r.q50 * r.bonus, 0)) : null;
         const lo = t.q10 * b, hi = t.q90 * b, mid = t.q50 * b, top = Math.max(hi, need ?? 0) * 1.12;
-        h += box(`<div class="prow"><span>His range tonight</span><span>mid <b>${Math.round(mid)}</b></span></div>
-          ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a" }] : [])}
-          <div class="prow pl"><span>${Math.round(lo)} low</span>${need ? `<span style="color:#ffd54a">your lineup needs ${Math.round(need)}</span>` : ""}<span>${Math.round(hi)} high</span></div>`);
+        h += box(`<div class="prow"><span>His range tonight</span></div>
+          ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a", label: `needs ${Math.round(need)}` }] : [])}`);
         const ths = [...new Set([round5(t.q25 * b), need ? Math.round(need) : round5(mid), round5(t.q75 * b)])].sort((x, y) => x - y);
         const cells = ths.map((x) => stat(pct(shareAt(sims, x)), x === Math.round(need ?? -1) ? `${x}+ needed` : `${x}+`));
-        if (pickNeed != null) {
+        if (pickNeed != null && e.ctx === "pick") {
           const ps = simulatePlayer({ ...t, bonus: 1 }, N_SIMS);   // the daily pick uses a common card
           cells.push(stat(pct(shareAt(ps, pickNeed)), `daily pick (${Math.round(pickNeed)})`));
         }
@@ -1133,7 +1151,7 @@ async function run(startPage, existingWv) {
         if (e.ctx === "arcade" && !subLocked && result) h += box(`<div class="pl">His value to your Arcade lineup</div><div id="pv" class="pv">Working out the best swap…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
         const risks = [];
         if (lineup && sameGame >= 2) risks.push(`<span class="pw">!</span>${sameGame + 1} of your ${lineup.length} players are in ${esc(t.team)} v ${esc(t.opp)}: one blowout hits them all`);
-        if (users.length) risks.push(`<span class="pd">◦</span>In ${users.length} squad lineup${users.length > 1 ? "s" : ""} (${esc(users.join(", "))})${e.ctx === "team" && users.filter((u) => u !== "you").length ? ": your copy adds less to the Team" : ""}`);
+        if (users.length && e.ctx !== "arcade") risks.push(`<span class="pd">◦</span>In ${users.length} squad lineup${users.length > 1 ? "s" : ""} (${esc(users.join(", "))})${e.ctx === "team" && users.filter((u) => u !== "you").length ? ": your copy adds less to the Team" : ""}`);
         if (risks.length) h += `<div class="prisk">${risks.map((r) => `<div>${r}</div>`).join("")}</div>`;
         return h;
       }
@@ -1149,8 +1167,7 @@ async function run(startPage, existingWv) {
       if (lv.state === "live") {
         const lo = quant(sims, 0.1), hi = quant(sims, 0.9), top = Math.max(hi, t.q90 * b) * 1.1;
         h += box(`<div class="prow"><span>Where he finishes from here</span><span>before tip: ${Math.round(t.q10 * b)}–${Math.round(t.q90 * b)}</span></div>
-          ${bar(lo, hi, fin, top, [{ x: now, color: "#7CFC9A" }])}
-          <div class="prow pl"><span>now ${Math.round(now)}</span><span>likely ${Math.round(lo)}–${Math.round(hi)}</span></div>`);
+          ${bar(lo, hi, fin, top, [{ x: now, color: "#7CFC9A", label: `now ${Math.round(now)}` }])}`);
         const xs = [...new Set([quant(sims, 0.2), fin, quant(sims, 0.8)].map(Math.round))];
         if (e.ctx === "arcade" && arcadeLive) {
           const rest = arcadeLive.sims.map((x, i) => x - sims[i]);
@@ -1160,7 +1177,7 @@ async function run(startPage, existingWv) {
         }
         if (isBlowout(lv)) h += box(`<div style="font-weight:700;color:#ffd54a">Blowout watch · ${lv.diff}-point game</div>
           <div class="pnote" style="color:#e6defa">Starters often rest from here at this margin. His likely final already allows for fewer minutes.</div>`, "border:1px solid rgba(255,213,74,.4);background:rgba(255,213,74,.08)");
-        if (teamLive && users.length) {
+        if (teamLive && users.length && e.ctx !== "arcade") {
           // squad's chance with his score fixed low or high, in every lineup that has him
           const rawLo = quant(sims, 0.2) / b, rawHi = quant(sims, 0.8) / b;
           const sq = [rawLo, rawHi].map((R) => {
@@ -1180,7 +1197,7 @@ async function run(startPage, existingWv) {
           h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>
             <div class="pnote" style="color:#e6defa">Squad chance <b style="color:#7CFC9A">${pct(sq[1])}</b> if he finishes on ${Math.round(rawHi * b)} · <b style="color:#ff8a8a">${pct(sq[0])}</b> on ${Math.round(rawLo * b)}</div>`);
         }
-      } else if (users.length) {
+      } else if (users.length && e.ctx !== "arcade") {
         h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>`);
       }
       return h;
@@ -1314,11 +1331,13 @@ async function run(startPage, existingWv) {
     .pn { font-size:20px; font-weight:800; color:#fff; } .pl { font-size:11px; color:#cbbff0; }
     .pnote { font-size:12px; color:#ffd54a; margin-top:6px; }
     .pv { font-size:15px; font-weight:700; margin-top:4px; }
-    .pbar { position:relative; height:22px; margin:6px 0; }
-    .pbar-track { position:absolute; left:0; right:0; top:9px; height:4px; border-radius:2px; background:rgba(255,255,255,.12); }
-    .pbar-band { position:absolute; top:6px; height:10px; border-radius:5px; background:rgba(124,252,154,.45); }
-    .pbar-mid { position:absolute; top:1px; width:3px; height:20px; margin-left:-1px; border-radius:2px; background:#fff; }
-    .pbar-mark { position:absolute; top:0; width:2px; height:22px; margin-left:-1px; }
+    .pbar { position:relative; height:58px; margin:2px 0 0; }
+    .pbar-track { position:absolute; left:0; right:0; top:27px; height:4px; border-radius:2px; background:rgba(255,255,255,.12); }
+    .pbar-band { position:absolute; top:24px; height:10px; border-radius:5px; background:rgba(124,252,154,.45); }
+    .pbar-mid { position:absolute; top:19px; width:3px; height:20px; margin-left:-1px; border-radius:2px; background:#fff; }
+    .pbar-mark { position:absolute; top:18px; width:2px; height:22px; margin-left:-1px; }
+    .plab { position:absolute; transform:translateX(-50%); white-space:nowrap; font-size:12px; color:#cbbff0; }
+    .plab.up { top:0; } .plab.dn { top:42px; } .plab b { color:#fff; font-size:14px; }
     .prisk { display:flex; flex-direction:column; gap:6px; font-size:13px; color:#e6defa; }
     .prisk span { font-weight:700; margin-right:7px; } .pw { color:#ffd54a; } .pd { color:#cbbff0; }
   </style></head><body${warn ? ' class="haswarn"' : ""}${(() => {
