@@ -62,12 +62,15 @@ def main():
     else:
         df = df.dropna(subset=["player_slug"])
         cols = ["player_slug", "NAME", "TEAM", "OPP", "HOME", "TIP_ET", "INJ_STATUS", "P_PLAYS", "EXP_MIN", "PRED", "MODEL_MEAN"] + QCOLS
-        players = df[cols].rename(columns={"NAME": "name", "TEAM": "team", "OPP": "opp", "HOME": "home", "TIP_ET": "tip_et",
+        # his usual minutes and his minutes over the last 10 (the phone explains projections that jump)
+        cols += [c for c in ["USUAL_MIN", "MIN_L10"] if c in df.columns]
+        players = df[cols].rename(columns={"USUAL_MIN": "usual_min", "MIN_L10": "min_l10", "NAME": "name", "TEAM": "team", "OPP": "opp", "HOME": "home", "TIP_ET": "tip_et",
                                            "INJ_STATUS": "injury", "P_PLAYS": "p_plays", "EXP_MIN": "exp_min",
                                            "PRED": "mean", "MODEL_MEAN": "model_mean", "Q10": "q10", "Q25": "q25", "Q50": "q50",
                                            "Q75": "q75", "Q90": "q90"})
         players["home"] = players["home"].astype(int)  # 1 = the player's team plays at home
         players = players.round({c: 2 for c in ["p_plays", "exp_min", "mean", "model_mean", "q10", "q25", "q50", "q75", "q90"]})
+        players = players.round({c: 1 for c in ["usual_min", "min_l10"] if c in players.columns})
         out["blend_w"] = BLEND_W  # phone re-mixes model_mean with Sorare's live projection at this weight
         records = freeze_started(players.to_dict("records"), out["date"])
         out.update({"ok": True, "games": int(df["GAME_ID"].nunique()), "injuries": inj_note,

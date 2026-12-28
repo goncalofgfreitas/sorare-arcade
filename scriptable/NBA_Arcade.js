@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.1949";
+const SCRIPT_VERSION = "20261228.1958";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -500,6 +500,30 @@ async function fetchProjections(todayET) {
       if (x?.basketballPlayer?.slug && x.projectedScore) map.set(x.basketballPlayer.slug, x.projectedScore);
     return map.size ? map : null;
   } catch (e) { return null; }
+}
+
+// when both projections sit far from his last-10 average, say so and why (teammates out, his minutes)
+function formNote(t, slug, mm, proj, avg10, players) {
+  let note = "", why = "";
+  const outMates = players.filter((r) => r.team === t.team && r.player_slug !== slug &&
+    /^(Out|Doubtful)$/.test(r.injury || "") && (r.min_l10 ?? r.usual_min ?? 0) >= 12)
+    .map((r) => ({ ...r, role: r.min_l10 ?? r.usual_min }))   // minutes in the games he played lately
+    .sort((a, c) => c.role - a.role);
+  const minNote = t.exp_min != null && t.min_l10 != null && Math.abs(t.exp_min - t.min_l10) >= 3
+    ? `projected ${Math.round(t.exp_min)} min vs ${Math.round(t.min_l10)} in his last 10` : "";
+  if (mm != null && proj != null && avg10 != null) {
+    if (mm > avg10 + 6 && proj > avg10 + 6) {
+      note = "Both projections are well above his recent form";
+      const parts = [];
+      if (outMates.length) parts.push(`out tonight: ${outMates.slice(0, 3).map((r) => `${r.name} (${Math.round(r.role)} min)`).join(", ")}`);
+      if (minNote) parts.push(minNote);
+      why = parts.length ? parts.join(" · ") : "no teammate listed out: his last 10 may include short or off nights";
+    } else if (mm < avg10 - 6 && proj < avg10 - 6) {
+      note = "Both projections are well below his recent form";
+      why = minNote || "his last 10 may include unusually big nights";
+    } else if (Math.abs(mm - proj) > 6) note = "Our model and Rotowire disagree: the range is less certain";
+  }
+  return { note, why };
 }
 
 // ---------- Simulation and optimiser ----------
@@ -1153,15 +1177,11 @@ async function run(startPage, existingWv) {
         h += box(`<div class="prow"><span>His range tonight</span></div>
           ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a", label: `needs ${Math.round(need)}` }] : [])}`);
         const mm = t.model_mean;
-        let note = "";
-        if (mm != null && proj != null && avg10 != null) {
-          if (mm > avg10 + 6 && proj > avg10 + 6) note = "Both projections are well above his recent form";
-          else if (mm < avg10 - 6 && proj < avg10 - 6) note = "Both projections are well below his recent form";
-          else if (Math.abs(mm - proj) > 6) note = "Our model and Rotowire disagree: the range is less certain";
-        }
+        const { note, why } = formNote(t, slug, mm, proj, avg10, tonight.players || []);
         h += box(`<div class="pl" style="margin-bottom:6px">Who expects what (no card bonus)</div>
           <div class="pgrid c3">${stat(mm != null ? Math.round(mm) : "–", "our model")}${stat(proj != null ? Math.round(proj) : "–", "Rotowire")}${stat(avg10 != null ? Math.round(avg10) : "–", "his last 10")}</div>
-          ${note ? `<div class="pnote">${note}</div>` : ""}`);
+          ${note ? `<div class="pnote">${note}</div>` : ""}
+          ${why ? `<div class="pwhy">${esc(why.charAt(0).toUpperCase() + why.slice(1))}</div>` : ""}`);
         h += box(`<div class="prow">${stat(t.p_plays != null ? pct(t.p_plays) : "–", "chance he plays")}<div style="text-align:right">${stat(t.exp_min != null ? `${Math.round(t.exp_min)} min` : "–", "projected minutes")}</div></div>`);
         if (e.ctx === "arcade" && !subLocked && result) h += box(`<div class="pl">His value to your Arcade lineup</div><div id="pv" class="pv">Working out the best swap…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
         const risks = [];
@@ -1345,6 +1365,7 @@ async function run(startPage, existingWv) {
     .pgrid.c3 { grid-template-columns:repeat(3,minmax(0,1fr)); text-align:center; }
     .pn { font-size:20px; font-weight:800; color:#fff; } .pl { font-size:11px; color:#cbbff0; }
     .pnote { font-size:12px; color:#ffd54a; margin-top:6px; }
+    .pwhy { font-size:12px; color:#e6defa; margin-top:3px; }
     .pv { font-size:15px; font-weight:700; margin-top:4px; }
     .pbar { position:relative; height:58px; margin:2px 0 0; }
     .pbar-track { position:absolute; left:0; right:0; top:27px; height:4px; border-radius:2px; background:rgba(255,255,255,.12); }
