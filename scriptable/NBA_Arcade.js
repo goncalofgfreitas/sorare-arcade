@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.2314";
+const SCRIPT_VERSION = "20261228.2349";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -31,6 +31,12 @@ async function selfUpdate() {
     const fm = path.includes("/Mobile Documents/") ? FileManager.iCloud() : FileManager.local();
     fm.writeString(path, code);
     console.log(`Updated ${SCRIPT_VERSION} -> ${latest}`);
+    return "installed";
+  } catch (e) { console.log("Update check skipped: " + e.message); }
+}
+// asked once the data has arrived, before the page is shown (same moment the user saw it before)
+async function offerRestart() {
+  try {
     if (!config.runsInApp) return;   // from Shortcuts or a widget: the new version runs next time
     const a = new Alert();
     a.title = "NBA Arcade updated";
@@ -43,7 +49,8 @@ async function selfUpdate() {
     }
   } catch (e) { console.log("Update check skipped: " + e.message); }
 }
-if ((await selfUpdate()) === "restart") { Script.complete(); return; }
+// the update check runs alongside the first data download instead of before it
+const UPDATE = selfUpdate();
 
 // ---------- Settings ----------
 const API_URL = "https://api.sorare.com/graphql";
@@ -171,12 +178,22 @@ async function fetchBackground() {
   try {
     const b = (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { backgroundUrl(variant: MOBILE) } } }`)).currentUser.setBoard;
     if (!b?.backgroundUrl) return null;
+    // a copy is kept on the phone per picture address, so the same picture isn't downloaded every run
+    let fm = null, file = null;
+    try {
+      fm = FileManager.local();
+      let h = 0; for (const ch of b.backgroundUrl) h = (h * 31 + ch.charCodeAt(0)) | 0;
+      file = fm.joinPath(fm.cacheDirectory(), `nba_arcade_bg_${(h >>> 0).toString(16)}_${b.backgroundUrl.length}.txt`);
+      if (fm.fileExists(file)) { const c = fm.readString(file); if (c && c.startsWith("data:image/")) return c; }
+    } catch (e) { fm = null; }
     const req = new Request(b.backgroundUrl);
     req.timeoutInterval = 10;
     const data = await req.load();
     const ok = req.response?.statusCode === 200 && /^image\//.test(req.response?.mimeType || req.response?.headers?.["Content-Type"] || "");
     if (!ok) { console.log(`Background not available (HTTP ${req.response?.statusCode}): ${b.backgroundUrl}`); return null; }
-    return `data:${req.response.mimeType || "image/jpeg"};base64,${data.toBase64String()}`;
+    const url = `data:${req.response.mimeType || "image/jpeg"};base64,${data.toBase64String()}`;
+    try { if (fm && file) fm.writeString(file, url); } catch (e) {}
+    return url;
   } catch (e) { return null; }
 }
 
@@ -239,12 +256,18 @@ async function fetchSubmitted() {
 }
 
 // New York clock time ("2026-12-21T19:00:00", any trailing Z ignored) -> the real moment
+let NY_FMT = null;
+const NY_CACHE = new Map();
 function nyTime(s) {
-  const wall = Date.parse(String(s).slice(0, 19) + "Z");
-  const f = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23",
-    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(wall));
+  const key = String(s).slice(0, 19);
+  if (NY_CACHE.has(key)) return new Date(NY_CACHE.get(key));
+  const wall = Date.parse(key + "Z");
+  NY_FMT = NY_FMT || new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const f = NY_FMT.formatToParts(new Date(wall));
   const g = (t) => Number(f.find((x) => x.type === t).value);
   const shown = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour") % 24, g("minute"));
+  NY_CACHE.set(key, wall + (wall - shown));
   return new Date(wall + (wall - shown));
 }
 
@@ -553,37 +576,51 @@ function simulatePlayer(p, n) {
 }
 
 // Best total of `values` with exactly TEAM_SIZE players and <= MAX_HALF_STARS (banned skipped).
+// exact chance a player's score reaches T, from the same range shape simulatePlayer draws from
+// (straight lines between the range points, exponential tail above the 90% point), no bonus
+function chanceAtLeast(p, T) {
+  const q = [p.q10, p.q25, p.q50, p.q75, p.q90];
+  const xs = [q[0] - 1.5 * (q[1] - q[0]), ...q], ps = [0, ...QS];
+  const tail = q[4] - q[3];
+  if (T > q[4]) return tail > 0 ? 0.1 * Math.exp(-(T - q[4]) / (1.07 * tail)) : 0;
+  if (T <= xs[0]) return 1;
+  for (let k = 0; k < 5; k++) {
+    if (T <= xs[k + 1]) {
+      const w = xs[k + 1] - xs[k];
+      return 1 - (w > 0 ? ps[k] + (T - xs[k]) / w * (ps[k + 1] - ps[k]) : ps[k + 1]);
+    }
+  }
+  return 0.1;
+}
+
 function knapsack(values, halfStars, banned) {
-  const n = values.length, K = TEAM_SIZE, S = MAX_HALF_STARS, NEG = -1e18;
-  let dp = Array.from({ length: K + 1 }, () => new Array(S + 1).fill(NEG));
-  dp[0][0] = 0;
-  const take = [];
+  const n = values.length, K = TEAM_SIZE, S = MAX_HALF_STARS, NEG = -1e18, W = S + 1, L = (K + 1) * W;
+  let dp = new Float64Array(L).fill(NEG), nd = new Float64Array(L);
+  dp[0] = 0;
+  const take = new Uint8Array(n * L);   // take[i*L + k*W + s]: player i taken at k players, s half-stars
   for (let i = 0; i < n; i++) {
-    const t = Array.from({ length: K + 1 }, () => new Uint8Array(S + 1));
-    take.push(t);
     if (banned && banned.has(i)) continue;
-    const st = halfStars[i], v = values[i];
-    const nd = dp.map((r) => r.slice());
+    const st = halfStars[i], v = values[i], base = i * L;
+    nd.set(dp);
     for (let k = K; k >= 1; k--) {
       for (let s = st; s <= S; s++) {
-        const c = dp[k - 1][s - st];
-        if (c > NEG / 2 && c + v > nd[k][s]) { nd[k][s] = c + v; t[k][s] = 1; }
+        const c = dp[(k - 1) * W + s - st];
+        if (c > NEG / 2 && c + v > nd[k * W + s]) { nd[k * W + s] = c + v; take[base + k * W + s] = 1; }
       }
     }
-    dp = nd;
+    const t = dp; dp = nd; nd = t;
   }
   let bestS = -1, best = NEG / 2;
-  for (let s = 0; s <= S; s++) if (dp[K][s] > best) { best = dp[K][s]; bestS = s; }
+  for (let s = 0; s <= S; s++) if (dp[K * W + s] > best) { best = dp[K * W + s]; bestS = s; }
   if (bestS < 0) return null;
   const team = [];
   let k = K, s = bestS;
   for (let i = n - 1; i >= 0 && k > 0; i--) {
-    if (take[i][k][s]) { team.push(i); s -= halfStars[i]; k--; }
+    if (take[i * L + k * W + s]) { team.push(i); s -= halfStars[i]; k--; }
   }
   return team.sort((a, b) => a - b);
 }
 
-// Candidate lineups: knapsack on median + w x upside for several w, each with one player left out.
 function candidates(pool) {
   const half = pool.map((p) => Math.round(p.stars * 2));
   const found = new Map();
@@ -618,9 +655,12 @@ function bestLineup(pool, target) {
   // finish with single swaps on the same simulated nights: keep any swap that raises the chance,
   // so no one-card change can beat the suggestion (the player panel checks swaps on these nights too)
   const half = pool.map((r) => Math.round(r.stars * 2));
-  const score = (team) => {
+
+  const restSum = new Float64Array(N_SIMS);
+  const scoreWith = (k) => {
+    const s = sims[k];
     let hits = 0, sum = 0;
-    for (let i = 0; i < N_SIMS; i++) { let tot = 0; for (const j of team) tot += sims[j][i]; sum += tot; if (tot >= target) hits++; }
+    for (let i = 0; i < N_SIMS; i++) { const tot = restSum[i] + s[i]; sum += tot; if (tot >= target) hits++; }
     return { p: hits / N_SIMS, mean: sum / N_SIMS };
   };
   for (let round = 0; round < 6; round++) {
@@ -628,10 +668,12 @@ function bestLineup(pool, target) {
     for (const out of [...best.team]) {
       const rest = best.team.filter((i) => i !== out);
       const used = rest.reduce((a, i) => a + half[i], 0);
+      restSum.fill(0);
+      for (const j of rest) { const s = sims[j]; for (let i = 0; i < N_SIMS; i++) restSum[i] += s[i]; }
       for (let k = 0; k < pool.length; k++) {
         if (best.team.includes(k) || used + half[k] > MAX_HALF_STARS) continue;
         const team = [...rest, k].sort((a, b) => a - b);
-        const r = score(team);
+        const r = scoreWith(k);
         if (r.p > best.p || (r.p === best.p && r.mean > best.mean + 0.5)) { best = { team, ...r }; improved = true; break; }
       }
       if (improved) break;
@@ -851,8 +893,10 @@ let RUN_LINES = [];
 async function run(startPage, existingWv) {
   const t0 = Date.now();
   const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-  let [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday] = await Promise.all(
-    [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), fetchGamesToday(todayET0)]);
+  let [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday, updated] = await Promise.all(
+    [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), fetchGamesToday(todayET0),
+     existingWv ? null : UPDATE]);
+  if (updated === "installed" && (await offerRestart()) === "restart") return "restart";
 
   // Which night: after midnight in New York, last night's games can still be on. Until 3 hours after
   // last night's last tip-off the page stays on last night (live view); after that the daily refresh
@@ -946,11 +990,9 @@ async function run(startPage, existingWv) {
     const key = r.player_slug + "|" + r.avg10;
     if (pickChanceCache.has(key)) return pickChanceCache.get(key);
     const need = Math.max(r.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
-    const sims = simulatePlayer({ ...src, bonus: 1 }, N_SIMS);
-    let hits = 0;
-    for (const v of sims) if (v >= need) hits++;
-    pickChanceCache.set(key, hits / N_SIMS);
-    return hits / N_SIMS;
+    const c = chanceAtLeast(src, need);
+    pickChanceCache.set(key, c);
+    return c;
   }
   for (const r of pickPool) r.chance = pickChanceOf(r);
   let picker = [...pickPool].filter((r) => r.chance != null)
@@ -1669,6 +1711,6 @@ async function run(startPage, existingWv) {
   RUN_LINES = refreshRunning ? ["Daily refresh is running", boardLine.replace(" · lineup already set", "")]
     : noGames ? ["No games for today", boardLine.replace(" · lineup already set", "")] : lines;
 }
-await run(null, null);
+if ((await run(null, null)) === "restart") { Script.complete(); return; }
 Script.setShortcutOutput(RUN_LINES.join("\n"));
 Script.complete();
