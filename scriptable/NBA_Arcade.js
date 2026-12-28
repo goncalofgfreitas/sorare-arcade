@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.0839";
+const SCRIPT_VERSION = "20261228.0843";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1463,13 +1463,22 @@ async function run(startPage, existingWv) {
     function showPanel(html) {
       const s = document.getElementById("psheet");
       s.innerHTML = '<div class="grab"></div>' + html; s.scrollTop = 0;
-      document.getElementById("pov").classList.add("open");
+      const o = document.getElementById("pov");
+      if (o.classList.contains("open")) return;
+      // slide up from the bottom while the page behind dims
+      s.style.transition = "none"; s.style.transform = "translateY(100%)"; o.style.opacity = "0";
+      o.classList.add("open");
+      void s.offsetHeight;
+      s.style.transition = "transform .28s cubic-bezier(.2,.8,.2,1)"; s.style.transform = "translateY(0)";
+      o.style.transition = "opacity .2s"; o.style.opacity = "1";
+      setTimeout(() => { s.style.transition = ""; }, 300);
     }
     function setPv(html) { const e = document.getElementById("pv"); if (e) e.innerHTML = html; }
     function closePanel() {
       const s = document.getElementById("psheet"), o = document.getElementById("pov");
       s.style.transition = "transform .2s ease-in"; s.style.transform = "translateY(100%)";
-      setTimeout(() => { o.classList.remove("open"); s.style.transition = ""; s.style.transform = ""; }, 200);
+      o.style.transition = "opacity .2s"; o.style.opacity = "0";
+      setTimeout(() => { o.classList.remove("open"); s.style.transition = ""; s.style.transform = ""; o.style.opacity = ""; }, 200);
     }
     // pull the panel down to close it (from its top, or anywhere once it's scrolled to the top)
     (() => {
