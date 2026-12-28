@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.0801";
+const SCRIPT_VERSION = "20261228.0815";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -810,7 +810,11 @@ async function run(startPage, existingWv) {
   const tipsMs = (tonight.players || []).filter((p) => p.tip_et).map((p) => nyTime(p.tip_et).getTime());
   const lastTipMs = tipsMs.length ? Math.max(...tipsMs) : null;
   const prevNight = tonight.ok && tonight.date && tonight.date < todayET0;
-  const lastNightOn = prevNight && lastTipMs != null && Date.now() < lastTipMs + 3 * 3600e3;
+  // still last night while it's under 3 hours since its last tip-off, or while Sorare says one of your
+  // lineups is live (a long game, overtime), up to 6 hours after the last tip-off
+  const yourLineupLive = !!(submitted?.live || squad?.mySub?.live);
+  const lastNightOn = prevNight && lastTipMs != null &&
+    (Date.now() < lastTipMs + 3 * 3600e3 || (yourLineupLive && Date.now() < lastTipMs + 6 * 3600e3));
   const refreshDueMs = prevNight && lastTipMs != null ? lastTipMs + 3 * 3600e3 : null;
   let refreshRunning = (prevNight && !lastNightOn) || (!tonight.ok && /is not for/.test(tonight.note || ""));
   const refreshLate = refreshRunning && refreshDueMs != null && Date.now() > refreshDueMs + 3 * 3600e3;

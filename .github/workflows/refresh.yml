@@ -54,6 +54,19 @@ jobs:
                       tips = [datetime.fromisoformat(p["tip_et"][:19]).replace(tzinfo=NY) for p in d.get("players", []) if p.get("tip_et")]
                       if d.get("date", "") < today and tips:
                           run = now >= max(tips) + timedelta(hours=3) or now.hour >= 4   # 04:00 New York at the latest
+                          if run and now.hour < 4:
+                              # and every game of last night is final (ESPN's public scoreboard); if ESPN
+                              # can't be read, the 3 hours are enough
+                              import urllib.request
+                              url = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=" + d["date"].replace("-", "")
+                              try:
+                                  ev = json.load(urllib.request.urlopen(url, timeout=15)).get("events", [])
+                                  on = [e.get("shortName", "?") for e in ev if not e.get("status", {}).get("type", {}).get("completed", True)]
+                                  if on:
+                                      run = False
+                                      print(f"note=still on: {', '.join(on)}")
+                              except Exception as e:
+                                  print(f"note=ESPN not read ({e})")
                   except Exception as e:
                       print(f"note={e}")
           print(f"run={'true' if run else 'false'}")
