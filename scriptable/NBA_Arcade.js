@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.1958";
+const SCRIPT_VERSION = "20261228.2300";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1184,6 +1184,7 @@ async function run(startPage, existingWv) {
           ${why ? `<div class="pwhy">${esc(why.charAt(0).toUpperCase() + why.slice(1))}</div>` : ""}`);
         h += box(`<div class="prow">${stat(t.p_plays != null ? pct(t.p_plays) : "–", "chance he plays")}<div style="text-align:right">${stat(t.exp_min != null ? `${Math.round(t.exp_min)} min` : "–", "projected minutes")}</div></div>`);
         if (e.ctx === "arcade" && !subLocked && result) h += box(`<div class="pl">His value to your Arcade lineup</div><div id="pv" class="pv">Working out the best swap…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
+        if (e.ctx === "pick" && !pickLocked) h += box(`<div class="pl">His chance of clearing the daily pick</div><div id="pv" class="pv">Working out the best alternative…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
         const risks = [];
         if (lineup && sameGame >= 2) risks.push(`<span class="pw">!</span>${sameGame + 1} of your ${lineup.length} players are in ${esc(t.team)} v ${esc(t.opp)}: one blowout hits them all`);
         if (users.length && e.ctx !== "arcade") risks.push(`<span class="pd">◦</span>In ${users.length} squad lineup${users.length > 1 ? "s" : ""} (${esc(users.join(", "))})${e.ctx === "team" && users.filter((u) => u !== "you").length ? ": your copy adds less to the Team" : ""}`);
@@ -1236,6 +1237,30 @@ async function run(startPage, existingWv) {
         h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>`);
       }
       return h;
+    }
+
+    // the daily pick: his chance of clearing (score >= both L10 + 7 and 20, common card, no bonus)
+    // against the best other player still to play
+    function bestPickSwap(e) {
+      const chanceOf = (r) => {
+        if (r.avg10 == null || r.q10 == null) return null;
+        const need = Math.max(r.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
+        const sims = simulatePlayer({ ...r, bonus: 1 }, 4000);
+        let hit = 0; for (const s of sims) if (s >= need) hit++;
+        return hit / sims.length;
+      };
+      const slug = e.p.player_slug;
+      const me = pool.find((r) => r.player_slug === slug) || e.p;
+      const withHim = chanceOf(me);
+      const seen = new Set([slug]);
+      let best = null;
+      for (const r of pickPool) {   // the same players the daily pick chooses from, games not yet started
+        if (seen.has(r.player_slug) || hasStarted(r)) continue;
+        seen.add(r.player_slug);
+        const c = chanceOf(r);
+        if (c != null && (!best || c > best.c)) best = { name: r.name, c };
+      }
+      return withHim == null ? null : { withHim, swap: best, pick: true };
     }
 
     // his value to your suggested Arcade lineup: chance with him vs the best card that could take his place
@@ -1545,8 +1570,11 @@ async function run(startPage, existingWv) {
           try { html = panelHtml(e); } catch (err) { html = `<div class="pbox pl">Couldn't work out this player: ${esc(err.message)}</div>`; console.log("Panel: " + err.stack); }
           await wv.evaluateJavaScript(`showPanel(${JSON.stringify(html)}); 1`).catch(() => {});
           if (html.includes('id="pv"')) {
-            const v = (() => { try { return bestSwap(e); } catch (err) { console.log("Swap: " + err.message); return null; } })();
+            const v = (() => { try { return e.ctx === "pick" ? bestPickSwap(e) : bestSwap(e); } catch (err) { console.log("Swap: " + err.message); return null; } })();
             const txt = !v ? "Couldn't work it out"
+              : v.pick ? (v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best alternative ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
+                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "Our model gives the alternative a better chance; the playbook pick follows Rotowire's edge" : `Picking him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
+                : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other player still to play`)
               : v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best swap ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
                 <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "The swap would be better: the suggestion keeps him for the lineup as a whole" : `Keeping him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
               : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other card fits the 16 stars`;
