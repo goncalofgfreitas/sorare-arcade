@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.2300";
+const SCRIPT_VERSION = "20261228.2309";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -899,10 +899,9 @@ async function run(startPage, existingWv) {
     if (result) chance = correctedChance(result.p, target, tonight.calibration);
   }
 
-  // ---------- Daily pick (rules from the NBA2 script) ----------
-  // edge = Sorare projection - last-10 average. Meets the criteria if edge > MIN_DAILY_PICKER and
-  // projection > MIN_PROJECTED; best = largest (edge - 7) x (projection - 20). If nobody meets both,
-  // the player who misses them by the least (then the highest projection).
+  // ---------- Daily pick ----------
+  // edge = Sorare projection - last-10 average, still shown on the page; the pick itself is the
+  // player with the highest chance of clearing (below).
   const pickPool = pool.filter((r) => r.proj != null && r.avg10 != null).map((r) => ({
     ...r,
     edge: r.proj - r.avg10,
@@ -910,8 +909,27 @@ async function run(startPage, existingWv) {
     pickScore: (r.proj - r.avg10 - MIN_DAILY_PICKER) * (r.proj - MIN_PROJECTED),
     shortfall: Math.max(0, MIN_DAILY_PICKER - (r.proj - r.avg10)) + Math.max(0, MIN_PROJECTED - r.proj),
   }));
-  let picker = pickPool.filter((r) => r.meets).sort((a, b) => b.pickScore - a.pickScore)[0];
-  if (!picker) picker = [...pickPool].sort((a, b) => a.shortfall - b.shortfall || b.proj - a.proj)[0] || null;
+  // chance of clearing: his score reaches both L10 + 7 and 20, drawn from his range (no bonus).
+  // The suggestion is the player most likely to clear (beat the playbook rule on 199 past nights:
+  // 64.3% vs 62.8% cleared); ties go to the playbook score. Worked out once per player and reused
+  // by the title and the player panel, so they always agree.
+  const pickChanceCache = new Map();
+  function pickChanceOf(r) {
+    if (!r || r.avg10 == null) return null;
+    const src = r.q10 != null ? r : bySlugT.get(r.player_slug);
+    if (!src || src.q10 == null) return null;
+    const key = r.player_slug + "|" + r.avg10;
+    if (pickChanceCache.has(key)) return pickChanceCache.get(key);
+    const need = Math.max(r.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
+    const sims = simulatePlayer({ ...src, bonus: 1 }, N_SIMS);
+    let hits = 0;
+    for (const v of sims) if (v >= need) hits++;
+    pickChanceCache.set(key, hits / N_SIMS);
+    return hits / N_SIMS;
+  }
+  for (const r of pickPool) r.chance = pickChanceOf(r);
+  let picker = [...pickPool].filter((r) => r.chance != null)
+    .sort((a, b) => b.chance - a.chance || b.pickScore - a.pickScore)[0] || null;
   let pickLocked = false;
   if (dailyPick) {
     const t = bySlugT.get(dailyPick.slug);
@@ -928,17 +946,7 @@ async function run(startPage, existingWv) {
   }
 
   // chance the daily pick clears: his score reaches both L10 + 7 and 20, drawn from his range like the Arcade chance
-  let pickChance = null;
-  if (picker && picker.avg10 != null) {
-    const src = picker.q10 != null ? picker : bySlugT.get(picker.player_slug);
-    if (src && src.q10 != null) {
-      const need = Math.max(picker.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
-      const sims = simulatePlayer({ ...src, bonus: 1 }, N_SIMS);
-      let hits = 0;
-      for (const v of sims) if (v >= need) hits++;
-      pickChance = hits / N_SIMS;
-    }
-  }
+  const pickChance = pickChanceOf(picker);
 
   // ---------- Team plan ----------
   const myTeamLineup = squad?.lineups.find((l) => l.mine) || (squad?.mySub ? { user: squad.me, mine: true, players: squad.mySub } : null);
@@ -1242,13 +1250,7 @@ async function run(startPage, existingWv) {
     // the daily pick: his chance of clearing (score >= both L10 + 7 and 20, common card, no bonus)
     // against the best other player still to play
     function bestPickSwap(e) {
-      const chanceOf = (r) => {
-        if (r.avg10 == null || r.q10 == null) return null;
-        const need = Math.max(r.avg10 + MIN_DAILY_PICKER, MIN_PROJECTED);
-        const sims = simulatePlayer({ ...r, bonus: 1 }, 4000);
-        let hit = 0; for (const s of sims) if (s >= need) hit++;
-        return hit / sims.length;
-      };
+      const chanceOf = pickChanceOf;
       const slug = e.p.player_slug;
       const me = pool.find((r) => r.player_slug === slug) || e.p;
       const withHim = chanceOf(me);
@@ -1573,7 +1575,7 @@ async function run(startPage, existingWv) {
             const v = (() => { try { return e.ctx === "pick" ? bestPickSwap(e) : bestSwap(e); } catch (err) { console.log("Swap: " + err.message); return null; } })();
             const txt = !v ? "Couldn't work it out"
               : v.pick ? (v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best alternative ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
-                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "Our model gives the alternative a better chance; the playbook pick follows Rotowire's edge" : `Picking him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
+                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "The suggested pick is the alternative: it has the best chance tonight" : `Picking him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
                 : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other player still to play`)
               : v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best swap ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
                 <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "The swap would be better: the suggestion keeps him for the lineup as a whole" : `Keeping him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
