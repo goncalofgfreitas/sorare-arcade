@@ -13,15 +13,16 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.0843";
+const SCRIPT_VERSION = "20261228.0847";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
-    const vr = new Request(`${REPO_RAW}/version.txt`);
+    // a new address each minute, so neither the phone nor GitHub's cache hands back an old version number
+    const vr = new Request(`${REPO_RAW}/version.txt?t=${Math.floor(Date.now() / 60000)}`);
     vr.timeoutInterval = 5;
     const latest = (await vr.loadString()).trim();
     if (vr.response?.statusCode !== 200 || !/^\d{8}\.\d{4}$/.test(latest) || latest <= SCRIPT_VERSION) return;
-    const sr = new Request(`${REPO_RAW}/NBA_Arcade.js`);
+    const sr = new Request(`${REPO_RAW}/NBA_Arcade.js?v=${latest}`);
     sr.timeoutInterval = 15;
     const code = await sr.loadString();
     // only a complete copy of the same script, of exactly that version, replaces this one
@@ -1016,7 +1017,7 @@ async function run(startPage, existingWv) {
   if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
   if (warn) lines.push("⚠ " + warn);
   const info = tonight.ok
-    ? `${tonight.games} games${gamesStarted ? ` (${gamesStarted} started)` : ""} · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s`
+    ? `${tonight.games} games${gamesStarted ? ` (${gamesStarted} started)` : ""} · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}`
     : "";
   console.log(lines.join("\n") + "\n" + info);
   if (notes.length) console.log("Left out: " + notes.join("; "));
