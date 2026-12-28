@@ -2,7 +2,9 @@ name: Morning refresh
 # New games, injuries, Sorare scores, features, retrained models and tonight's table.
 on:
   schedule:
-    - cron: "13 7 * * *"   # 07:13 UTC = 07:13 Lisbon in winter (08:13 in summer) = 02:13 New York; late games end by ~01:30
+    # every 15 minutes from 05:00 UTC (midnight in New York in winter): the gate below starts the refresh
+    # once the last game of the night is 3 hours past tip-off, once a day
+    - cron: "*/15 5-11 * * *"
   workflow_dispatch:
     inputs:
       calibrate:
@@ -28,14 +30,50 @@ jobs:
         with:
           ref: data
           path: work
+      - name: Is it time? (3 hours after last night's last tip-off, New York date turned over, not done today)
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, pathlib
+          from datetime import datetime, timedelta
+          from zoneinfo import ZoneInfo
+          NY = ZoneInfo("America/New_York")
+          now = datetime.now(NY)
+          today = now.date().isoformat()
+          run = True
+          if os.environ["EVENT"] == "schedule":
+              done = pathlib.Path("work/last_refresh.txt")
+              if done.exists() and done.read_text().strip() == today:
+                  run = False                       # already refreshed for today
+              else:
+                  try:
+                      d = json.load(open("work/tonight.json", encoding="utf-8"))
+                      # tip_et is New York clock time (the trailing Z is not UTC)
+                      tips = [datetime.fromisoformat(p["tip_et"][:19]).replace(tzinfo=NY) for p in d.get("players", []) if p.get("tip_et")]
+                      if d.get("date", "") < today and tips:
+                          run = now >= max(tips) + timedelta(hours=3) or now.hour >= 4   # 04:00 New York at the latest
+                  except Exception as e:
+                      print(f"note={e}")
+          print(f"run={'true' if run else 'false'}")
+          PY
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+        if: steps.gate.outputs.run == 'true'
       - run: python run_cloud.py
+        if: steps.gate.outputs.run == 'true'
       - run: python tonight_json.py
+        if: steps.gate.outputs.run == 'true'
+      - name: Mark today as done
+        if: steps.gate.outputs.run == 'true'
+        run: TZ=America/New_York date +%F > work/last_refresh.txt
       - name: Publish the data branch (history squashed so the repo stays small)
+        if: steps.gate.outputs.run == 'true'
         working-directory: work
         run: |
           git config user.name "github-actions[bot]"

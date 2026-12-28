@@ -48,6 +48,16 @@ def main():
     try:
         df, inj_note, proj = tonight_ranges(date)
     except SystemExit as e:  # no games tonight, or the morning refresh hasn't run
+        if "is not for" in str(e):
+            # past midnight in New York but today's refresh hasn't run yet: keep last night's file as it is,
+            # so late games stay live on the phone (the phone shows "daily refresh is running" after that)
+            try:
+                old = json.loads((WORK / "tonight.json").read_text(encoding="utf-8"))
+                if old.get("ok") and old.get("date", "") < str(date.date()):
+                    print(f"Today's refresh hasn't run yet: keeping tonight.json for {old['date']}")
+                    return
+            except (OSError, ValueError):
+                pass
         out.update({"ok": False, "note": str(e), "players": []})
     else:
         df = df.dropna(subset=["player_slug"])

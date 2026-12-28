@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261227.2357";
+const SCRIPT_VERSION = "20261228.0801";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -801,15 +801,32 @@ let RUN_LINES = [];
 async function run(startPage, existingWv) {
   const t0 = Date.now();
   const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-  const [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday] = await Promise.all(
+  let [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday] = await Promise.all(
     [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), fetchGamesToday(todayET0)]);
+
+  // Which night: after midnight in New York, last night's games can still be on. Until 3 hours after
+  // last night's last tip-off the page stays on last night (live view); after that the daily refresh
+  // is due, and until it lands the page says so.
+  const tipsMs = (tonight.players || []).filter((p) => p.tip_et).map((p) => nyTime(p.tip_et).getTime());
+  const lastTipMs = tipsMs.length ? Math.max(...tipsMs) : null;
+  const prevNight = tonight.ok && tonight.date && tonight.date < todayET0;
+  const lastNightOn = prevNight && lastTipMs != null && Date.now() < lastTipMs + 3 * 3600e3;
+  const refreshDueMs = prevNight && lastTipMs != null ? lastTipMs + 3 * 3600e3 : null;
+  let refreshRunning = (prevNight && !lastNightOn) || (!tonight.ok && /is not for/.test(tonight.note || ""));
+  const refreshLate = refreshRunning && refreshDueMs != null && Date.now() > refreshDueMs + 3 * 3600e3;
+  const slateET = lastNightOn ? tonight.date : todayET0;
+  if (lastNightOn) {
+    [liveInj, liveProj, gamesToday] = await Promise.all([fetchInjuries(slateET), fetchProjections(slateET), fetchGamesToday(slateET)]);
+  }
   const noGames = gamesToday === 0;  // only when the schedule was read and has no games
+  if (noGames) refreshRunning = false;
+  const singlePage = noGames || refreshRunning;
 
   const lines = [];
-  const todayET = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  const todayET = slateET;
   const ageMin = Math.round((Date.now() - new Date(tonight.generated_at_utc).getTime()) / 60000);
   let warn = "";
-  if (noGames) warn = "";
+  if (noGames || refreshRunning) warn = "";
   else if (!tonight.ok) warn = `No ranges for tonight (${tonight.note || "no games?"})`;
   else if (tonight.date !== todayET) warn = `tonight.json is for ${tonight.date}, not ${todayET}: the morning refresh may have failed`;
   else if (ageMin > STALE_AFTER_MIN) warn = `tonight.json is ${ageMin} min old`;
@@ -1350,7 +1367,13 @@ async function run(startPage, existingWv) {
   })()}>
   <div class="ptr" id="ptr">Pull to refresh</div>
   <div class="pov" id="pov" onclick="if (event.target === this) closePanel()"><div class="psheet" id="psheet"></div></div>
-  <div class="pages" id="pages">${noGames ? `<div class="page">
+  <div class="pages" id="pages">${refreshRunning ? `<div class="page">
+    <div class="chance lineup">${refreshLate ? "Today's ranges are late" : "Daily refresh is running"}</div>
+    <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
+    <div class="fact"><div class="fact-l">${refreshLate ? "The morning refresh may have failed" : "Last night is done"}</div>${refreshLate
+      ? "Today's ranges should have arrived by now. Pull down to try again; if it stays like this, the refresh on GitHub needs a look."
+      : `Today's ranges are being worked out and usually arrive ${refreshDueMs ? `by about ${new Date(refreshDueMs + 30 * 60e3).toLocaleTimeString("pt-PT", { timeZone: "Europe/Lisbon", hour: "2-digit", minute: "2-digit" })}` : "within the hour"}. Pull down to refresh.`}</div>
+  </div>` : noGames ? `<div class="page">
     <div class="chance lineup">No games for today</div>
     <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
     <div class="fact"><div class="fact-l">Did you know?</div>${esc(PLAYER_FACTS[Math.floor(Math.random() * PLAYER_FACTS.length)])}</div>
@@ -1420,10 +1443,10 @@ async function run(startPage, existingWv) {
         ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
     })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
   </div>`}</div>
-  ${noGames ? "" : '<div class="dots" id="dots"></div>'}
+  ${singlePage ? "" : '<div class="dots" id="dots"></div>'}
   <script>
     const pg = document.getElementById("pages"), dots = document.getElementById("dots");
-    const n = pg.children.length, home = Math.min(n - 1, ${startPage ?? (squad && !noGames ? 1 : 0)});  // Arcade page, or where you were before a refresh
+    const n = pg.children.length, home = Math.min(n - 1, ${startPage ?? (squad && !singlePage ? 1 : 0)});  // Arcade page, or where you were before a refresh
     const draw = (k) => { if (!dots) return; dots.innerHTML = Array.from({ length: n }, (_, j) => j === k ? "<b>●</b>" : "●").join(" "); };
     const goHome = () => { pg.style.scrollSnapType = "none"; pg.scrollLeft = home * pg.clientWidth; pg.style.scrollSnapType = ""; draw(home); };
     goHome();
@@ -1538,7 +1561,8 @@ async function run(startPage, existingWv) {
     await wv.loadHTML(html);
     if (!existingWv) await wv.present(false);
   }
-  RUN_LINES = noGames ? ["No games for today", boardLine.replace(" · lineup already set", "")] : lines;
+  RUN_LINES = refreshRunning ? ["Daily refresh is running", boardLine.replace(" · lineup already set", "")]
+    : noGames ? ["No games for today", boardLine.replace(" · lineup already set", "")] : lines;
 }
 await run(null, null);
 Script.setShortcutOutput(RUN_LINES.join("\n"));
