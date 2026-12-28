@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.0847";
+const SCRIPT_VERSION = "20261228.1949";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1152,13 +1152,6 @@ async function run(startPage, existingWv) {
         const lo = t.q10 * b, hi = t.q90 * b, mid = t.q50 * b, top = Math.max(hi, need ?? 0) * 1.12;
         h += box(`<div class="prow"><span>His range tonight</span></div>
           ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a", label: `needs ${Math.round(need)}` }] : [])}`);
-        const ths = [...new Set([round5(t.q25 * b), need ? Math.round(need) : round5(mid), round5(t.q75 * b)])].sort((x, y) => x - y);
-        const cells = ths.map((x) => stat(pct(shareAt(sims, x)), x === Math.round(need ?? -1) ? `${x}+ needed` : `${x}+`));
-        if (pickNeed != null && e.ctx === "pick") {
-          const ps = simulatePlayer({ ...t, bonus: 1 }, N_SIMS);   // the daily pick uses a common card
-          cells.push(stat(pct(shareAt(ps, pickNeed)), `daily pick (${Math.round(pickNeed)})`));
-        }
-        h += `<div class="pgrid" style="grid-template-columns:repeat(${cells.length},minmax(0,1fr))">${cells.map((c) => box(c, "text-align:center;padding:9px 4px")).join("")}</div>`;
         const mm = t.model_mean;
         let note = "";
         if (mm != null && proj != null && avg10 != null) {
