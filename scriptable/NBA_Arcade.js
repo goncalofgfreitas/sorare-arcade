@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.2309";
+const SCRIPT_VERSION = "20261228.2314";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -614,6 +614,31 @@ function bestLineup(pool, target) {
     const p = hits / N_SIMS, mean = sum / N_SIMS;
     if (!best || p > best.p || (p === best.p && mean > best.mean)) best = { team, p, mean };
   }
+  if (!best) return null;
+  // finish with single swaps on the same simulated nights: keep any swap that raises the chance,
+  // so no one-card change can beat the suggestion (the player panel checks swaps on these nights too)
+  const half = pool.map((r) => Math.round(r.stars * 2));
+  const score = (team) => {
+    let hits = 0, sum = 0;
+    for (let i = 0; i < N_SIMS; i++) { let tot = 0; for (const j of team) tot += sims[j][i]; sum += tot; if (tot >= target) hits++; }
+    return { p: hits / N_SIMS, mean: sum / N_SIMS };
+  };
+  for (let round = 0; round < 6; round++) {
+    let improved = false;
+    for (const out of [...best.team]) {
+      const rest = best.team.filter((i) => i !== out);
+      const used = rest.reduce((a, i) => a + half[i], 0);
+      for (let k = 0; k < pool.length; k++) {
+        if (best.team.includes(k) || used + half[k] > MAX_HALF_STARS) continue;
+        const team = [...rest, k].sort((a, b) => a - b);
+        const r = score(team);
+        if (r.p > best.p || (r.p === best.p && r.mean > best.mean + 0.5)) { best = { team, ...r }; improved = true; break; }
+      }
+      if (improved) break;
+    }
+    if (!improved) break;
+  }
+  best.sims = sims;
   return best;
 }
 
@@ -1273,8 +1298,8 @@ async function run(startPage, existingWv) {
       const rest = lineupIdx.filter((i) => i !== j);
       const half = (r) => Math.round(r.stars * 2);
       const used = rest.reduce((a, i) => a + half(pool[i]), 0);
-      const cache = new Map();
-      const sim = (i) => { if (!cache.has(i)) cache.set(i, simulatePlayer(pool[i], N_SIMS)); return cache.get(i); };
+      const cache = new Map();   // the optimiser's own simulated nights when there are any, so both agree
+      const sim = (i) => { if (result.sims?.[i]) return result.sims[i]; if (!cache.has(i)) cache.set(i, simulatePlayer(pool[i], N_SIMS)); return cache.get(i); };
       const base = new Float64Array(N_SIMS);
       for (const i of rest) { const s = sim(i); for (let k = 0; k < N_SIMS; k++) base[k] += s[k]; }
       const chanceWith = (i) => { const s = sim(i); let hit = 0; for (let k = 0; k < N_SIMS; k++) if (base[k] + s[k] >= target) hit++; return hit / N_SIMS; };
@@ -1578,7 +1603,7 @@ async function run(startPage, existingWv) {
                 <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "The suggested pick is the alternative: it has the best chance tonight" : `Picking him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
                 : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other player still to play`)
               : v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best swap ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
-                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "The swap would be better: the suggestion keeps him for the lineup as a whole" : `Keeping him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
+                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "Swapping him for " + esc(v.swap.name) + " would raise your chance" : Math.round((v.withHim - v.swap.c) * 100) < 1 ? "About the same: either card works" : `Keeping him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
               : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other card fits the 16 stars`;
             await wv.evaluateJavaScript(`setPv(${JSON.stringify(txt)}); 1`).catch(() => {});
           }
