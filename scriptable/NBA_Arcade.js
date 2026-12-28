@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.0815";
+const SCRIPT_VERSION = "20261228.0839";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1141,7 +1141,7 @@ async function run(startPage, existingWv) {
             <div class="psub"><b>${esc(t.team || "")}</b> v ${esc(t.opp || "")}${live ? ` · <span class="gs on">${gameState(lv)}</span>${score ? ` · ${esc(score)}` : ""}` : t.tip_et ? ` · tip ${esc(tipLisbon(t.tip_et))}` : ""}</div>
             <div class="psub" style="color:#ffd54a;font-weight:700">${p.stars != null ? `${p.stars}★ ` : ""}${b > 1 ? `+${Math.round((b - 1) * 100)}%` : ""}
               <span style="color:#cbbff0;font-weight:500">${t.injury && t.injury !== "None" ? `· ${esc(t.injury)}` : "· no injury listed"}</span></div></div>
-          <button class="pclose" aria-label="Close" onclick="closePanel()">✕</button></div>`;
+          </div>`;
       if (t.q50 == null) return h + box(`<div class="pl">No range for him tonight (not in the model)</div>`);
 
       if (!live) {
@@ -1466,7 +1466,29 @@ async function run(startPage, existingWv) {
       document.getElementById("pov").classList.add("open");
     }
     function setPv(html) { const e = document.getElementById("pv"); if (e) e.innerHTML = html; }
-    function closePanel() { document.getElementById("pov").classList.remove("open"); }
+    function closePanel() {
+      const s = document.getElementById("psheet"), o = document.getElementById("pov");
+      s.style.transition = "transform .2s ease-in"; s.style.transform = "translateY(100%)";
+      setTimeout(() => { o.classList.remove("open"); s.style.transition = ""; s.style.transform = ""; }, 200);
+    }
+    // pull the panel down to close it (from its top, or anywhere once it's scrolled to the top)
+    (() => {
+      const s = document.getElementById("psheet");
+      let y0 = null, dy = 0;
+      s.addEventListener("touchstart", (e) => { y0 = s.scrollTop <= 0 ? e.touches[0].clientY : null; dy = 0; s.style.transition = ""; }, { passive: true });
+      s.addEventListener("touchmove", (e) => {
+        if (y0 == null) return;
+        dy = e.touches[0].clientY - y0;
+        if (dy > 0) { s.style.transform = "translateY(" + dy + "px)"; if (e.cancelable) e.preventDefault(); }
+        else { s.style.transform = ""; }
+      }, { passive: false });
+      s.addEventListener("touchend", () => {
+        if (y0 == null) return;
+        y0 = null;
+        if (dy > 90) closePanel();
+        else { s.style.transition = "transform .15s ease-out"; s.style.transform = ""; }
+      });
+    })();
     // pull down from the top of a page to refresh (only then: nothing reloads by itself)
     const ptr = document.getElementById("ptr");
     let y0 = null, pulled = false, busy = false;
