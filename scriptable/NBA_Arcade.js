@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.0138";
+const SCRIPT_VERSION = "20261229.0935";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1053,6 +1053,9 @@ async function run(startPage, existingWv) {
   const arcSame = !!arcSuggested && !!submitted?.length && arcKey(arcSuggested) === arcKey(submitted);
   const showArcSubmit = !!arcSuggested && !arcSame && !!board?.myCurrentStep?.id &&
     arcSuggested.every((r) => r.card_slug) && !/^(LIVE|DONE|COMPLETED|FAILED|LOST|WON)$/.test(board.myCurrentStep.state || "");
+  // card width leaving room for `extra` px of lines under the Arcade cards ("" = the default width)
+  const cwFor = (extra) => (extra ? `min(31vw, 124px, calc((100vh - ${(warn ? 416 : 388) + extra}px) * 0.31))` : "");
+  let arcInjRows = 0;   // set when the page is built
   const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
   const teamCards = teamLocked ? myTeamRows : plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 
@@ -1487,9 +1490,11 @@ async function run(startPage, existingWv) {
     // (same for "tip" lines under players still to start, and the bar of the live header)
     const tall = (p) => (p.injury && p.injury !== "None") || ((!p.lv || p.lv.state === "pre") && p.tip_et);
     const injRows = rows.filter((r) => r.some(tall)).length;
+    arcInjRows = injRows;
     const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
       (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0);   // lineup status line and submit button
-    return extra ? ` style="--cw: min(31vw, 124px, calc((100vh - ${(warn ? 416 : 388) + extra}px) * 0.31))"` : "";
+    const cw = cwFor(extra);
+    return cw ? ` style="--cw: ${cw}"` : "";
   })()}>
   <div class="ptr" id="ptr">Pull to refresh</div>
   <div class="pov" id="pov" onclick="if (event.target === this) closePanel()"><div class="psheet" id="psheet"></div></div>
@@ -1689,10 +1694,14 @@ async function run(startPage, existingWv) {
             await set("Submitting…", "busy");
             try {
               await submitSquadLineup(board.myCurrentStep.id, submitted?.lineupId || null, arcSuggested);
+              // no new suggestion until the next run or a pull to refresh: drop the button and let the cards
+              // take back its space
+              const cw = cwFor(22 * arcInjRows + 26);
               await wv.evaluateJavaScript(`(() => { const b = document.getElementById("arcsub"); if (b) b.remove();
-                const c = document.getElementById("curarc"); if (c) c.textContent = "This is your current lineup ✓"; return 1; })()`).catch(() => {});
+                const c = document.getElementById("curarc"); if (c) c.textContent = "This is your current lineup ✓";
+                ${cw ? `document.body.style.setProperty("--cw", ${JSON.stringify(cw)});` : `document.body.style.removeProperty("--cw");`}
+                return 1; })()`).catch(() => {});
               console.log("Arcade lineup submitted");
-              await run(1, wv).catch((e) => console.log("Reload after submit failed: " + e.message));
             } catch (e) {
               await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
               submittingArc = false;
@@ -1711,8 +1720,7 @@ async function run(startPage, existingWv) {
               await submitSquadLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => pool[i]));
               await wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) b.remove();
                 const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓"; return 1; })()`).catch(() => {});
-              console.log("Team lineup submitted");
-              await run(0, wv).catch((e) => console.log("Reload after submit failed: " + e.message));
+              console.log("Team lineup submitted");   // no reload: a new suggestion only on the next run or a pull
             } catch (e) {
               await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
               submittingTeam = false;
