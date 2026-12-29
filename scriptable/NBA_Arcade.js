@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.0011";
+const SCRIPT_VERSION = "20261229.0024";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -154,7 +154,7 @@ query MyNBACards($after: String) {
 const BOARD_QUERY = `
 query { currentUser { setBoard(mode: CAREER, sport: NBA) {
   title
-  myCurrentStep { level target state ... on CareerStep { remainingLineupsCount maxLineupsCount } }
+  myCurrentStep { id level target state ... on CareerStep { remainingLineupsCount maxLineupsCount } }
 } } }`;
 
 async function fetchCards() {
@@ -242,7 +242,7 @@ async function fetchSubmitted() {
   try {
     // shared lineup/appearance fields: Arcade players come back as threshold-picker appearances
     const q = (live) => `query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep { myLineups {
-      ... on TaskLineupInterface { hasLiveGames taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
+      ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
         anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } } } } } }`;
     const lineups = (await gqlLive(q(true), q(false), "Arcade lineup")).currentUser.setBoard?.myCurrentStep?.myLineups || [];
     const l = lineups.find((x) => x?.taskAppearances?.length);
@@ -251,6 +251,7 @@ async function fetchSubmitted() {
       slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, stars: a.anyPlayer?.gameplayTierStars,
       bonus: a.bonus ?? 1, picture: a.pictureUrl || null, live: parseLive(a) }));
     players.live = !!l.hasLiveGames;
+    players.lineupId = l.id || null;
     return players;
   } catch (e) { console.log("Couldn't read your submitted lineup: " + e.message); return null; }
 }
@@ -289,8 +290,9 @@ let DAILY_TASK_ID = null;
 // Change your Daily Picker to another player: his game tonight, a card Sorare accepts for the pick
 // (the free common card), then upsertTaskAppearances. Ids are tried without and with their type prefix.
 // Submit (or replace) your Team-mode lineup: one appearance per card, each with the player's next game
+// the same Sorare call submits an Arcade lineup (Hot Streaks step) or a Team lineup (Squad step)
 async function submitSquadLineup(stepId, lineupId, players) {
-  if (!stepId) throw new Error("no Team step found");
+  if (!stepId) throw new Error("no step found");
   const plain = (id) => String(id).split(":").pop();
   const games = await Promise.all(players.map(async (p) => {
     const g = await gql(`query G($s: String!) { anyPlayer(slug: $s) { anyFutureGames(first: 1) { nodes { id } } } }`, { s: p.player_slug });
@@ -1047,6 +1049,13 @@ async function run(startPage, existingWv) {
   const suggestedSlugs = plan?.best?.team ? plan.best.team.map((i) => pool[i].player_slug).sort().join(",") : "";
   const myTeamSlugs = myTeamLineup ? myTeamLineup.players.map((pl) => pl.slug).sort().join(",") : "";
   const teamSame = !!myTeamLineup && myTeamSlugs === suggestedSlugs;
+  // Arcade: a button sends the suggested lineup to Sorare when yours is missing or different
+  // (before any of your lineup's games start; replaces yours, so no extra life is used)
+  const arcSuggested = !submittedTeam && result ? result.team.map((i) => pool[i]) : null;
+  const arcKey = (rows) => rows.map((r) => `${r.player_slug || r.slug}@${Math.round((r.bonus || 1) * 100)}`).sort().join(",");
+  const arcSame = !!arcSuggested && !!submitted?.length && arcKey(arcSuggested) === arcKey(submitted);
+  const showArcSubmit = !!arcSuggested && !arcSame && !!board?.myCurrentStep?.id &&
+    arcSuggested.every((r) => r.card_slug) && !/^(LIVE|DONE|COMPLETED|FAILED|LOST|WON)$/.test(board.myCurrentStep.state || "");
   const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
   const teamCards = teamLocked ? myTeamRows : plan?.best ? plan.best.team.map((i) => pool[i]).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus) : [];
 
@@ -1501,7 +1510,8 @@ async function run(startPage, existingWv) {
     // (same for "tip" lines under players still to start, and the bar of the live header)
     const tall = (p) => (p.injury && p.injury !== "None") || (p.lv && p.lv.state === "pre" && p.tip_et);
     const injRows = rows.filter((r) => r.some(tall)).length;
-    const extra = 22 * injRows + (arcadeLive ? 30 : 0);
+    const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
+      (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0);   // lineup status line and submit button
     return extra ? ` style="--cw: min(31vw, 124px, calc((100vh - ${(warn ? 416 : 388) + extra}px) * 0.31))"` : "";
   })()}>
   <div class="ptr" id="ptr">Pull to refresh</div>
@@ -1550,6 +1560,8 @@ async function run(startPage, existingWv) {
         <div class="s">${sign}</div>
         <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
     ${rows.map((r) => `<div class="row">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
+    ${arcSuggested && !arcadeLive ? `<div class="crit" id="curarc">${arcSame ? "This is your current lineup ✓" : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
+    ${showArcSubmit ? `<a class="swap" id="arcsub" href="sorare-action://arcade">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
     <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range" : "big number = average score, range = 10%–90% (edition bonus included)"}<br>${esc(info)}</div>
   </div><div class="page">
@@ -1654,7 +1666,7 @@ async function run(startPage, existingWv) {
   </body></html>`;
     const wv = existingWv || new WebView();
     let swapping = false;
-    let submittingTeam = false;
+    let submittingTeam = false, submittingArc = false;
     let refreshing = false;
     wv.shouldAllowRequest = (req) => {
       const u = String(req.url);
@@ -1687,6 +1699,26 @@ async function run(startPage, existingWv) {
               console.log("Refresh failed: " + e.message);
               await wv.evaluateJavaScript(`(() => { const p = document.getElementById("ptr"); if (p) p.textContent = ${JSON.stringify("Couldn't refresh: " + e.message.slice(0, 60))}; return 1; })()`).catch(() => {});
               refreshing = false;
+            }
+          })();
+        }
+        return false;
+      }
+      if (String(req.url).startsWith("sorare-action://arcade")) {
+        if (!submittingArc && showArcSubmit) {
+          submittingArc = true;
+          (async () => {
+            const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("arcsub"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
+            await set("Submitting…", "busy");
+            try {
+              await submitSquadLineup(board.myCurrentStep.id, submitted?.lineupId || null, arcSuggested);
+              await wv.evaluateJavaScript(`(() => { const b = document.getElementById("arcsub"); if (b) b.remove();
+                const c = document.getElementById("curarc"); if (c) c.textContent = "This is your current lineup ✓"; return 1; })()`).catch(() => {});
+              console.log("Arcade lineup submitted");
+              await run(1, wv).catch((e) => console.log("Reload after submit failed: " + e.message));
+            } catch (e) {
+              await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
+              submittingArc = false;
             }
           })();
         }
