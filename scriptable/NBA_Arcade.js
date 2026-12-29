@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.0048";
+const SCRIPT_VERSION = "20261229.0106";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1266,13 +1266,16 @@ async function run(startPage, existingWv) {
       const avg10 = p.avg10 ?? cards.find((c) => c?.anyPlayer?.slug === slug)?.anyPlayer?.averageScore ?? null;
       const pickNeed = avg10 != null ? Math.max(avg10 + MIN_DAILY_PICKER, MIN_PROJECTED) : null;
       const sameGame = others.filter((r) => r.team === t.team || r.team === t.opp).length;
-      const score = lv && lv.homeScore != null ? (isHome ? `${t.team} ${lv.homeScore}–${lv.awayScore} ${t.opp}` : `${t.opp} ${lv.homeScore}–${lv.awayScore} ${t.team}`) : "";
+      // live score with his team in bold (it already names both teams, so no "TOR v NOP" before it)
+      const score = lv && lv.homeScore != null ? (isHome ? `<b>${esc(t.team)}</b> ${lv.homeScore}–${lv.awayScore} ${esc(t.opp)}` : `${esc(t.opp)} ${lv.homeScore}–${lv.awayScore} <b>${esc(t.team)}</b>`) : "";
+      const playing = !!lv && (lv.state === "live" || lv.state === "final");
       let h = `<div class="phead">
           ${p.picture ? `<img src="${esc(p.picture)}" alt="">` : `<div class="pimg">${esc((p.name || "?").split(" ").map((w) => w[0]).join("").slice(0, 2))}</div>`}
           <div class="pwho"><h2>${esc(p.name || "")}</h2>
-            <div class="psub"><b>${esc(t.team || "")}</b> v ${esc(t.opp || "")}${live ? ` · <span class="gs on">${gameState(lv)}</span>${score ? ` · ${esc(score)}` : ""}` : t.tip_et ? ` · tip ${esc(tipLisbon(t.tip_et))}` : ""}</div>
+            <div class="psub">${live && score ? `<span class="gs on">${gameState(lv)}</span> · ${score}`
+              : `<b>${esc(t.team || "")}</b> v ${esc(t.opp || "")}${live ? ` · <span class="gs on">${gameState(lv)}</span>` : t.tip_et ? ` · tip ${esc(tipLisbon(t.tip_et))}` : ""}`}</div>
             <div class="psub" style="color:#ffd54a;font-weight:700">${p.stars != null ? `${p.stars}★ ` : ""}${b > 1 ? `+${Math.round((b - 1) * 100)}%` : ""}
-              <span style="color:#cbbff0;font-weight:500">${t.injury && t.injury !== "None" ? `· ${esc(t.injury)}` : "· no injury listed"}</span></div></div>
+              ${playing ? "" : `<span style="color:#cbbff0;font-weight:500">${t.injury && t.injury !== "None" ? `· ${esc(t.injury)}` : "· no injury listed"}</span>`}</div></div>
           </div>`;
       if (t.q50 == null) return h + box(`<div class="pl">No range for him tonight (not in the model)</div>`);
 
@@ -1311,36 +1314,10 @@ async function run(startPage, existingWv) {
         const lo = quant(sims, 0.1), hi = quant(sims, 0.9), top = Math.max(hi, t.q90 * b) * 1.1;
         h += box(`<div class="prow"><span>Where he finishes from here</span><span>before tip: ${Math.round(t.q10 * b)}–${Math.round(t.q90 * b)}</span></div>
           ${bar(lo, hi, fin, top, [{ x: now, color: "#7CFC9A", label: `now ${Math.round(now)}` }])}`);
-        const xs = [...new Set([quant(sims, 0.2), fin, quant(sims, 0.8)].map(Math.round))];
-        if (e.ctx === "arcade" && arcadeLive) {
-          const rest = arcadeLive.sims.map((x, i) => x - sims[i]);
-          const cs = xs.map((x) => shareAt(rest.map((r) => r + x), target));
-          h += box(`<div class="pl" style="margin-bottom:6px">Your Arcade chance if he finishes on…</div>
-            <div class="pgrid c${xs.length}">${xs.map((x, k) => stat(pct(cs[k]), String(x), k === 0 ? "#ff8a8a" : k === xs.length - 1 ? "#7CFC9A" : "")).join("")}</div>`);
-        }
         if (isBlowout(lv)) h += box(`<div style="font-weight:700;color:#ffd54a">Blowout watch · ${lv.diff}-point game</div>
           <div class="pnote" style="color:#e6defa">Starters often rest from here at this margin. His likely final already allows for fewer minutes.</div>`, "border:1px solid rgba(255,213,74,.4);background:rgba(255,213,74,.08)");
-        if (teamLive && users.length && e.ctx !== "arcade") {
-          // squad's chance with his score fixed low or high, in every lineup that has him
-          const rawLo = quant(sims, 0.2) / b, rawHi = quant(sims, 0.8) / b;
-          const sq = [rawLo, rawHi].map((R) => {
-            const tots = teamLive.all.map((l) => {
-              const me = (l.players || []).find((x) => x.slug === slug);
-              if (!me) return l.sims;
-              const his = liveSimsOf(slug, me.bonus, me.live);
-              return l.sims.map((x, i) => x - his[i] + R * me.bonus);
-            });
-            let hit = 0;
-            for (let i = 0; i < LIVE_N; i++) {
-              const v = tots.map((s) => s[i]).sort((a, c) => c - a);
-              if (v[0] + (v[1] ?? 0) + (v[2] ?? 0) >= squad.target) hit++;
-            }
-            return hit / LIVE_N;
-          });
-          h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>
-            <div class="pnote" style="color:#e6defa">Squad chance <b style="color:#7CFC9A">${pct(sq[1])}</b> if he finishes on ${Math.round(rawHi * b)} · <b style="color:#ff8a8a">${pct(sq[0])}</b> on ${Math.round(rawLo * b)}</div>`);
-        }
-      } else if (users.length && e.ctx !== "arcade") {
+      }
+      if (users.length && e.ctx !== "arcade") {
         h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>`);
       }
       return h;
