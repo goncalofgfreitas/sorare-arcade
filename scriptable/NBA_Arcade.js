@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.0106";
+const SCRIPT_VERSION = "20261229.0120";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1282,7 +1282,7 @@ async function run(startPage, existingWv) {
       if (!live) {
         // ---- before the game
         const sims = simulatePlayer({ ...t, bonus: b }, N_SIMS);
-        const need = lineup && e.ctx === "arcade" ? Math.max(0, target - others.reduce((a, r) => a + r.q50 * r.bonus, 0)) : null;
+        const need = lineup && e.ctx === "arcade" && !arcadeLive ? Math.max(0, target - others.reduce((a, r) => a + r.q50 * r.bonus, 0)) : null;
         const lo = t.q10 * b, hi = t.q90 * b, mid = t.q50 * b, top = Math.max(hi, need ?? 0) * 1.12;
         h += box(`<div class="prow"><span>His range tonight</span></div>
           ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a", label: `needs ${Math.round(need)}` }] : [])}`);
