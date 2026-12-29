@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261228.2349";
+const SCRIPT_VERSION = "20261229.0011";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -593,6 +593,24 @@ function chanceAtLeast(p, T) {
   return 0.1;
 }
 
+// exact average of the same range shape (no bonus): the number the simulated nights average to
+function rangeMean(p) {
+  const q = [p.q10, p.q25, p.q50, p.q75, p.q90];
+  const xs = [q[0] - 1.5 * (q[1] - q[0]), ...q], ps = [0, ...QS];
+  let m = 0;
+  for (let k = 0; k < 5; k++) m += (ps[k + 1] - ps[k]) * (xs[k] + xs[k + 1]) / 2;
+  return m + 0.1 * (q[4] + 1.07 * Math.max(0, q[4] - q[3]));
+}
+
+// whole numbers that add up to the rounded total (largest remainders get the extra points)
+function roundToTotal(vals) {
+  const total = Math.round(vals.reduce((a, v) => a + v, 0));
+  const fl = vals.map(Math.floor);
+  let left = total - fl.reduce((a, v) => a + v, 0);
+  vals.map((v, i) => [v - fl[i], i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (left > 0) { fl[i]++; left--; } });
+  return { ints: fl, total };
+}
+
 function knapsack(values, halfStars, banned) {
   const n = values.length, K = TEAM_SIZE, S = MAX_HALF_STARS, NEG = -1e18, W = S + 1, L = (K + 1) * W;
   let dp = new Float64Array(L).fill(NEG), nd = new Float64Array(L);
@@ -1097,14 +1115,22 @@ async function run(startPage, existingWv) {
   if (tonight.ok && gamesStarted >= (tonight.games || 99) && /min old$/.test(warn)) warn = "";
   if (noGames) lines.push("No games for today");
   lines.push(boardLine);
-  const expected = result ? Math.round(result.mean) : null;
+  // each card shows his average score (bonus included); the cards add up to the expected total
+  const shownAvg = new Map();
+  let expected = result ? Math.round(result.mean) : null;
+  const avgRows = team.filter((p) => !p.missing && p.q10 != null);
+  if (result && avgRows.length) {
+    const r = roundToTotal(avgRows.map((p) => rangeMean(p) * p.bonus));
+    avgRows.forEach((p, i) => shownAvg.set(p, r.ints[i]));
+    if (avgRows.length === team.length) expected = r.total;
+  }
   const sign = result ? (expected > target ? ">" : expected < target ? "<" : "=") : "";
   if (result) {
     lines.push(`${title} ${target}: ${pct(chance)}${submittedTeam ? " (your submitted lineup, games under way)" : ""}`);
     lines.push(`Expected ${expected} ${sign} Target ${target}`);
     for (const p of team) {
       const game = p.home !== 0 ? `${p.team} v ${p.opp}` : `${p.opp} v ${p.team}`;  // home team first
-      lines.push(`${p.name} ${p.stars}★ (${game}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, mid ${Math.round(p.q50 * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
+      lines.push(`${p.name} ${p.stars}★ (${game}) · ${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}, avg ${shownAvg.get(p) ?? Math.round(rangeMean(p) * p.bonus)}${p.injury !== "None" ? " · " + p.injury : ""}`);
     }
     lines.push(`Stars ${team.reduce((s, p) => s + p.stars, 0)}/16`);
   } else if (tonight.ok) {
@@ -1172,7 +1198,7 @@ async function run(startPage, existingWv) {
         <div class="badge">
           <div class="top">${p.stars != null ? `<span class="stars">${p.stars}★</span>` : ""}${p.bonus > 1 ? `<span class="bonus">+${Math.round((p.bonus - 1) * 100)}%</span>` : ""}</div>
           <div class="teams">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
-          ${liveBits(p) || `<div class="mid">${p.missing ? "–" : Math.round(p.q50 * p.bonus)}</div>
+          ${liveBits(p) || `<div class="mid">${p.missing ? "–" : shownAvg.get(p) ?? Math.round(rangeMean(p) * p.bonus)}</div>
           <div class="range">${p.missing ? "no range" : `${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}`}</div>
           ${p.lv && p.lv.state === "pre" && p.tip_et ? `<div class="tip">tip ${esc(tipLisbon(p.tip_et))}</div>` : ""}
           ${p.injury && p.injury !== "None" ? `<div class="inj">${esc(p.injury)}</div>` : ""}`}
@@ -1525,7 +1551,7 @@ async function run(startPage, existingWv) {
         <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
     ${rows.map((r) => `<div class="row">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
     ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
-    <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range" : "mid = middle score, range = 10%–90% (edition bonus included)"}<br>${esc(info)}</div>
+    <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range" : "big number = average score, range = 10%–90% (edition bonus included)"}<br>${esc(info)}</div>
   </div><div class="page">
     <div class="chance">Daily pick${pickLive ? `: ${pct(pickLive.p)}` : pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
     <div class="board">${pickLive ? `Live · ${gameState(pickLive.lv)}` : pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
