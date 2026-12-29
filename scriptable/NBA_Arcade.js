@@ -1543,7 +1543,11 @@ async function run(startPage, existingWv) {
         <div><div class="n">${te}</div><div class="l">expected (top 3)</div></div>
         <div class="s" style="color:${te > squad.target ? "#7CFC9A" : "#ff8a8a"}">${ts}</div>
         <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
-      <div class="row sm">${teamCards.map((c) => card(c, "team")).join("")}</div>
+      <div class="row sm">${(() => {   // rounded like the squad rows below, so the same lineup shows the same numbers
+        const known = teamCards.every((c) => !c.missing && c.q10 != null && !(c.lv && c.lv.state !== "pre"));
+        const r = known ? roundToTotal(teamCards.map((c) => rangeMean(c) * (c.bonus || 1))) : null;
+        return teamCards.map((c, i) => card(r ? { ...c, avgShow: r.ints[i] } : c, "team")).join("");
+      })()}</div>
       ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : myTeamLineup ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
       ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${myTeamLineup ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
       <div class="mates" id="tmates">${matesList(myTeamRows, squad.mySub)}</div>
