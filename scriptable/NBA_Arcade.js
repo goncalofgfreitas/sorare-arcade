@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.0024";
+const SCRIPT_VERSION = "20261229.0048";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -534,18 +534,15 @@ function formNote(t, slug, mm, proj, avg10, players) {
     /^(Out|Doubtful)$/.test(r.injury || "") && (r.min_l10 ?? r.usual_min ?? 0) >= 12)
     .map((r) => ({ ...r, role: r.min_l10 ?? r.usual_min }))   // minutes in the games he played lately
     .sort((a, c) => c.role - a.role);
-  const minNote = t.exp_min != null && t.min_l10 != null && Math.abs(t.exp_min - t.min_l10) >= 3
-    ? `projected ${Math.round(t.exp_min)} min vs ${Math.round(t.min_l10)} in his last 10` : "";
   if (mm != null && proj != null && avg10 != null) {
     if (mm > avg10 + 6 && proj > avg10 + 6) {
       note = "Both projections are well above his recent form";
       const parts = [];
       if (outMates.length) parts.push(`out tonight: ${outMates.slice(0, 3).map((r) => `${r.name} (${Math.round(r.role)} min)`).join(", ")}`);
-      if (minNote) parts.push(minNote);
       why = parts.length ? parts.join(" · ") : "no teammate listed out: his last 10 may include short or off nights";
     } else if (mm < avg10 - 6 && proj < avg10 - 6) {
       note = "Both projections are well below his recent form";
-      why = minNote || "his last 10 may include unusually big nights";
+      why = "his last 10 may include unusually big nights";
     } else if (Math.abs(mm - proj) > 6) note = "Our model and Rotowire disagree: the range is less certain";
   }
   return { note, why };
@@ -1680,10 +1677,10 @@ async function run(startPage, existingWv) {
             const v = (() => { try { return e.ctx === "pick" ? bestPickSwap(e) : bestSwap(e); } catch (err) { console.log("Swap: " + err.message); return null; } })();
             const txt = !v ? "Couldn't work it out"
               : v.pick ? (v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best alternative ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
-                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "The suggested pick is the alternative: it has the best chance tonight" : `Picking him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
+                ${v.swap.c > v.withHim ? `<div class="pl" style="margin-top:3px">The suggested pick is the alternative: it has the best chance tonight</div>` : ""}`
                 : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other player still to play`)
               : v.swap ? `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · best swap ${esc(v.swap.name)} <span style="color:${v.swap.c > v.withHim ? "#7CFC9A" : "#ff8a8a"}">${pct(v.swap.c)}</span>
-                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "Swapping him for " + esc(v.swap.name) + " would raise your chance" : Math.round((v.withHim - v.swap.c) * 100) < 1 ? "About the same: either card works" : `Keeping him adds ${Math.round((v.withHim - v.swap.c) * 100)}% to your chance`}</div>`
+                <div class="pl" style="margin-top:3px">${v.swap.c > v.withHim ? "Swapping him for " + esc(v.swap.name) + " would raise your chance" : Math.round((v.withHim - v.swap.c) * 100) < 1 ? "About the same: either card works" : ""}</div>`
               : `With him <span style="color:#7CFC9A">${pct(v.withHim)}</span> · no other card fits the 16 stars`;
             await wv.evaluateJavaScript(`setPv(${JSON.stringify(txt)}); 1`).catch(() => {});
           }
