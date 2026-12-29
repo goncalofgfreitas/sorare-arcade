@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.0122";
+const SCRIPT_VERSION = "20261229.0138";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1285,11 +1285,14 @@ async function run(startPage, existingWv) {
         const need = lineup && e.ctx === "arcade" && !arcadeLive ? Math.max(0, target - others.reduce((a, r) => a + r.q50 * r.bonus, 0)) : null;
         const lo = t.q10 * b, hi = t.q90 * b, mid = t.q50 * b, top = Math.max(hi, need ?? 0) * 1.12;
         h += box(`<div class="prow"><span>His range tonight</span></div>
-          ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a", label: `needs ${Math.round(need)}` }] : [])}`);
+          ${bar(lo, hi, mid, top, need ? [{ x: need, color: "#ffd54a", label: `needs ${Math.round(need)}` }] : [])}
+          <div class="pl" style="margin-top:4px;font-size:11px">60% our model + 40% Rotowire${b > 1 ? `, with your +${Math.round((b - 1) * 100)}% card` : ""}</div>`);
         const mm = t.model_mean;
         const { note, why } = formNote(t, slug, mm, proj, avg10, tonight.players || []);
-        h += box(`<div class="pl" style="margin-bottom:6px">Who expects what (no card bonus)</div>
-          <div class="pgrid c3">${stat(mm != null ? Math.round(mm) : "–", "our model")}${stat(proj != null ? Math.round(proj) : "–", "Rotowire")}${stat(avg10 != null ? Math.round(avg10) : "–", "his last 10")}</div>
+        // same basis as his range: with your card's bonus (the form rule above works on raw scores)
+        const wb = (x) => (x != null ? Math.round(x * b) : "–");
+        h += box(`<div class="pl" style="margin-bottom:6px">Who expects what${b > 1 ? ` (with your +${Math.round((b - 1) * 100)}% card)` : ""}</div>
+          <div class="pgrid c3">${stat(wb(mm), "our model")}${stat(wb(proj), "Rotowire")}${stat(wb(avg10), "his last 10")}</div>
           ${note ? `<div class="pnote">${note}</div>` : ""}
           ${why ? `<div class="pwhy">${esc(why.charAt(0).toUpperCase() + why.slice(1))}</div>` : ""}`);
         h += box(`<div class="prow">${stat(t.p_plays != null ? pct(t.p_plays) : "–", "chance he plays")}<div style="text-align:right">${stat(t.exp_min != null ? `${Math.round(t.exp_min)} min` : "–", "projected minutes")}</div></div>`);
