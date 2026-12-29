@@ -1,8 +1,9 @@
 name: Tonight's ranges
 # Every 30 minutes from 08:00 UTC (right after the morning refresh) through the evening: latest injury report + Sorare projections
 # -> tonight.json on the data branch, which the phone reads.
-# Plus every 5 minutes from an hour before the first tip-off until the last game starts
-# (Arcade locks each player at his own tip-off); outside that window those runs stop straight away.
+# From an hour before the first tip-off until the last game starts (Arcade locks each player at his own
+# tip-off), the first run that starts stays open and republishes every 5 minutes; the 5-minute schedules
+# are only there to start it if a run is dropped. Outside that window the 5-minute runs stop straight away.
 on:
   schedule:
     - cron: "*/30 8-23 * * *"
@@ -18,7 +19,7 @@ permissions:
 jobs:
   tonight:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 355
     env:
       SNBA_WORK: ${{ github.workspace }}/work
       SORARE_API_KEY: ${{ secrets.SORARE_API_KEY }}
@@ -28,53 +29,41 @@ jobs:
         with:
           ref: data
           path: work
-      - name: Only in the hour before the first tip-off (5-minute runs)
+      - name: Decide what this run does
         id: gate
         env:
           EVENT: ${{ github.event_name }}
           CRON: ${{ github.event.schedule }}
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
-          from datetime import datetime, timedelta, timezone
-          from zoneinfo import ZoneInfo
-          NY = ZoneInfo("America/New_York")
-          run = True
-          five_min = os.environ["CRON"].startswith("5,10")
-          if os.environ["EVENT"] == "schedule":
-              run = not five_min
-              try:
-                  d = json.load(open("work/tonight.json", encoding="utf-8"))
-                  # tip_et is New York clock time (the trailing Z is not UTC)
-                  tips = [datetime.fromisoformat(p["tip_et"][:19]).replace(tzinfo=NY) for p in d.get("players", []) if p.get("tip_et")]
-                  today_ny = datetime.now(NY).date().isoformat()
-                  if tips and d.get("date") == today_ny:
-                      now, first, last = datetime.now(timezone.utc), min(tips), max(tips)
-                      # Arcade locks player by player at his own tip-off: 5-minute runs from an hour
-                      # before the first game until the last one starts (started players stay frozen
-                      # in tonight.json); no runs once every game has started
-                      if five_min:
-                          run = first - timedelta(minutes=65) <= now <= last + timedelta(minutes=5)
-                      if now > last + timedelta(minutes=5):
-                          run = False
-              except Exception as e:  # no tonight.json yet: the 30-minute runs make it
-                  print(f"note={e}")
-          print(f"run={'true' if run else 'false'}")
-          PY
+        run: python3 .github/tonight_window.py gate >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.mode != 'skip'
         with:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-        if: steps.gate.outputs.run == 'true'
-      - run: python tonight_json.py
-        if: steps.gate.outputs.run == 'true'
-      - name: Publish tonight.json
-        if: steps.gate.outputs.run == 'true'
-        working-directory: work
+        if: steps.gate.outputs.mode != 'skip'
+      - name: Recalculate and publish tonight.json (once, or every 5 minutes until the last tip-off)
+        if: steps.gate.outputs.mode != 'skip'
+        env:
+          MODE: ${{ steps.gate.outputs.mode }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add tonight.json
-          git diff --cached --quiet || (git commit -qm "tonight $(date -u +%FT%H:%M)" && git push origin HEAD:data)
+          git -C work config user.name "github-actions[bot]"
+          git -C work config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          publish() {
+            git -C work add tonight.json
+            git -C work diff --cached --quiet && return 0
+            git -C work commit -qm "tonight $(date -u +%FT%H:%M)"
+            git -C work push -q origin HEAD:data || { git -C work pull -q --rebase origin data && git -C work push -q origin HEAD:data; }
+          }
+          # GitHub drops most 5-minute scheduled runs on busy evenings, so the first run that starts in the
+          # hour before tip-off stays open and repeats every 5 minutes itself; it stops once the last game
+          # has started, or before GitHub's 6-hour limit (a later scheduled run then carries on)
+          deadline=$(( $(date +%s) + 340 * 60 ))
+          while :; do
+            if python tonight_json.py; then publish || echo "publish failed, next round retries"; else echo "tonight_json failed, next round retries"; fi
+            [ "$MODE" = loop ] || break
+            python3 .github/tonight_window.py open || { echo "last game has started: done"; break; }
+            now=$(date +%s); next=$(( (now / 300 + 1) * 300 ))
+            [ "$next" -ge "$deadline" ] && { echo "near GitHub's time limit: handing over to the next scheduled run"; break; }
+            sleep $(( next - now ))
+          done
