@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.0120";
+const SCRIPT_VERSION = "20261229.0122";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1206,7 +1206,7 @@ async function run(startPage, existingWv) {
           <div class="teams">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
           ${liveBits(p) || `<div class="mid">${p.missing ? "–" : shownAvg.get(p) ?? Math.round(rangeMean(p) * p.bonus)}</div>
           <div class="range">${p.missing ? "no range" : `${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}`}</div>
-          ${p.lv && p.lv.state === "pre" && p.tip_et ? `<div class="tip">tip ${esc(tipLisbon(p.tip_et))}</div>` : ""}
+          ${(!p.lv || p.lv.state === "pre") && p.tip_et ? `<div class="tip">tip ${esc(tipLisbon(p.tip_et))}</div>` : ""}
           ${p.injury && p.injury !== "None" ? `<div class="inj">${esc(p.injury)}</div>` : ""}`}
         </div></div>`;
     };
@@ -1482,7 +1482,7 @@ async function run(startPage, existingWv) {
   </style></head><body${warn ? ' class="haswarn"' : ""}${(() => {
     // each row with an injury line is taller: shrink the cards so the footer stays clear of the dots
     // (same for "tip" lines under players still to start, and the bar of the live header)
-    const tall = (p) => (p.injury && p.injury !== "None") || (p.lv && p.lv.state === "pre" && p.tip_et);
+    const tall = (p) => (p.injury && p.injury !== "None") || ((!p.lv || p.lv.state === "pre") && p.tip_et);
     const injRows = rows.filter((r) => r.some(tall)).length;
     const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
       (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0);   // lineup status line and submit button
