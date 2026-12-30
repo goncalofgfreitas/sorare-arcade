@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261230.1618";
+const SCRIPT_VERSION = "20261230.1703";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -494,6 +494,7 @@ async function fetchInjuries(todayET) {
     const map = new Map();
     for (const [name, st] of Object.entries(d.players)) map.set(normName(name), STATUS_CASE[String(st).toUpperCase()] || String(st));
     map.reportTime = reportTimeLisbon(d.report_url);
+    map.pending = d.not_submitted || [];   // teams playing today that haven't filed their report yet
     // tomorrow's part of the same report (teams file by 5 pm New York the day before)
     if (d.players_tomorrow && d.date_tomorrow) {
       const t = new Map();
@@ -1475,9 +1476,12 @@ async function run(startPage, existingWv) {
     ${v.showSub ? `<a class="swap" id="arcsub${v.key || ""}" href="sorare-action://arcade${v.key ? "?v=1" : ""}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
     <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range"
-      : "big number = average score, range = 10%–90% (edition bonus included)"}${v.key ? `<br>${esc(v.note)}` : ""}<br>${esc(info)}</div>`;
+      : "big number = average score, range = 10%–90% (edition bonus included)"}${v.note ? `<br>${esc(v.note)}` : ""}<br>${esc(info)}</div>`;
     const tallRow = (p) => (p.injury && p.injury !== "None") || ((!p.lv || p.lv.state === "pre") && p.tip_et);
-    const arcViews = [{ key: 0, res: result, chance, expected, sign, rows, sugg: arcSuggested, same: arcSame, showSub: showArcSubmit }];
+    // teams in the lineup that haven't filed today's injury report yet: their absences aren't known
+    const pendToday = !arcadeLive && liveInj?.pending?.length ? [...new Set(team.filter((p) => liveInj.pending.includes(p.team)).map((p) => p.team))] : [];
+    const arcViews = [{ key: 0, res: result, chance, expected, sign, rows, sugg: arcSuggested, same: arcSame, showSub: showArcSubmit,
+      note: pendToday.length ? `${pendToday.join(", ")} not reported yet for tonight: absences not known` : "" }];
     if (pool2 && result2 && !submittedTeam && !arcadeLive) {
       const sugg = result2.team.map((i) => pool2[i]);
       const r = roundToTotal(sugg.map((p) => rangeMean(p) * p.bonus));
@@ -1487,11 +1491,12 @@ async function run(startPage, existingWv) {
       const showSub = !same && !!board?.myCurrentStep?.id && sugg.every((p) => p.card_slug) &&
         !/^(LIVE|DONE|COMPLETED|FAILED|LOST|WON)$/.test(board.myCurrentStep.state || "");
       const nTmw = sugg.filter((p) => p.day === 1).length;
-      const pend = (tmwInj?.pending || []).filter((tc) => sugg.some((p) => p.day === 1 && p.team === tc));
+      const pend = [...new Set([...(tmwInj?.pending || []).filter((tc) => sugg.some((p) => p.day === 1 && p.team === tc)),
+        ...(liveInj?.pending || []).filter((tc) => sugg.some((p) => p.day !== 1 && p.team === tc))])];
       const noRw = sugg.some((p) => p.day === 1 && p.rotowire === false);
       const note = [`${nTmw} of the 5 play tomorrow`,
         tmwInj ? `tomorrow's injuries: ${tmwInj.size ? "NBA report" : "none listed yet"}` : "tomorrow's injuries: report not read",
-        pend.length ? `${pend.join(", ")} not reported yet` : "", noRw ? "no Rotowire yet for tomorrow: our model alone" : ""].filter(Boolean).join(" · ");
+        pend.length ? `${pend.join(", ")} not reported yet: absences not known` : "", noRw ? "no Rotowire yet for tomorrow: our model alone" : ""].filter(Boolean).join(" · ");
       const extra = 22 * rows2.filter((row) => row.some(tallRow)).length + 26 + (showSub ? 48 : 0) + 40 + 18;   // + switch, + note line
       arcViews.push({ key: 1, res: result2, chance: chance2, expected: r.total, sign: r.total > target ? ">" : r.total < target ? "<" : "=",
         rows: rows2, sugg, same, showSub, note, cw: cwFor(extra), injRows: rows2.filter((row) => row.some(tallRow)).length });
@@ -1627,7 +1632,7 @@ async function run(startPage, existingWv) {
     arcInjRows = injRows;
     const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
       (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0) +   // lineup status line and submit button
-      (arcViews.length > 1 ? 40 : 0);   // the Today / + Tomorrow switch
+      (arcViews.length > 1 ? 40 : 0) + (arcViews[0].note ? 18 : 0);   // the Today / + Tomorrow switch, a note line
     const cw = cwFor(extra);
     return cw ? ` style="--cw: ${cw}"` : "";
   })()}>
