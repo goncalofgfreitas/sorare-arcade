@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261229.1137";
+const SCRIPT_VERSION = "20261230.1023";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -714,7 +714,7 @@ async function fetchSquad() {
       setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { id level target state
       myLineups { ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
         anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } }
-      ... on SquadStep { squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
+      ... on SquadStep { acknowledged squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
         user { slug nickname } taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
           anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } } } } } } } }`;
     const d = (await gqlLive(q(true), q(false), "Squad")).currentUser;
@@ -724,7 +724,7 @@ async function fetchSquad() {
       .map((l) => ({ user: l.user?.nickname || "?", mine: l.user?.slug === d.slug,
         players: [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName,
           bonus: a.bonus ?? 1, stars: a.anyPlayer?.gameplayTierStars, picture: a.pictureUrl || null, live: parseLive(a) })) }));
-    return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, lineups,
+    return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, acknowledged: st.acknowledged ?? null, lineups,
       stepId: st.id, myLineupId: (st.myLineups || []).find((l) => l?.id)?.id || null, me: d.nickname || "You",
       mySub: (() => {
         const l = (st.myLineups || []).find((x) => x?.taskAppearances?.length);
@@ -738,6 +738,22 @@ async function fetchSquad() {
       play: d.squad?.playsCurrentMatchday ?? null, captain: d.squad?.captain?.nickname || null,
       iAmCaptain: !!d.squad?.captain?.slug && d.squad.captain.slug === d.slug };
   } catch (e) { console.log("Squad not available: " + e.message); return null; }
+}
+
+// A missed Squad step waits for RETRY in the app before the squad starts again at step 1. That button
+// acknowledges the failed step; the script does the same, then reads the squad again.
+async function retrySquadStep(stepId) {
+  const plain = (id) => String(id).split(":").pop();
+  let lastErr = "";
+  for (const sid of [...new Set([stepId, plain(stepId)])]) {
+    try {
+      const r = (await gql(`mutation M($input: acknowledgeStepInput!) { acknowledgeStep(input: $input) { errors { message } step { id state } } }`,
+        { input: { stepId: sid } })).acknowledgeStep;
+      if (r?.errors?.length) { lastErr = r.errors.map((e) => e.message).join("; "); continue; }
+      return true;
+    } catch (e) { lastErr = e.message; }
+  }
+  throw new Error(lastErr || "retry refused");
 }
 
 // Best lineup for the squad: highest chance that the squad's top 3 lineups reach the step target.
@@ -915,6 +931,20 @@ async function run(startPage, existingWv) {
      existingWv ? null : UPDATE]);
   if (updated === "installed" && (await offerRestart()) === "restart") return "restart";
 
+  // last night's Squad step: missed -> retry it (back to step 1) and carry on; cleared -> remind to claim the pack
+  if (squad?.state === "FAILED" && squad.acknowledged !== true && squad.stepId) {
+    try {
+      await retrySquadStep(squad.stepId);
+      console.log("Squad step missed: retried, back to step 1");
+      squad = (await fetchSquad()) || squad;
+      if (squad.state === "FAILED") squad.retryNote = "Missed last night: tap Retry in the Sorare app";
+    } catch (e) {
+      console.log("Squad retry failed: " + e.message);
+      squad.retryNote = "Missed last night: tap Retry in the Sorare app";
+    }
+  }
+  const squadClaim = squad?.state === "CLAIMABLE";
+
   // Which night: after midnight in New York, last night's games can still be on. Until 3 hours after
   // last night's last tip-off the page stays on last night (live view); after that the daily refresh
   // is due, and until it lands the page says so.
@@ -1041,7 +1071,7 @@ async function run(startPage, existingWv) {
   });
   const myTeamStarted = !!myTeamLineup && (!!squad?.mySub?.live || myTeamLineup.players.some((pl) => { const t = bySlugT.get(pl.slug); return t && hasStarted(t); }));
   const teamLocked = myTeamStarted && myTeamRows.some((r) => !r.missing);
-  const plan = squad && squad.play !== false && tonight.ok && (teamLocked || pool.length >= TEAM_SIZE)
+  const plan = squad && !squadClaim && !squad.retryNote && squad.play !== false && tonight.ok && (teamLocked || pool.length >= TEAM_SIZE)
     ? teamPlan(pool, squad, tonight, liveInj, liveProj, teamLocked ? myTeamRows : null) : null;
   const suggestedSlugs = plan?.best?.team ? plan.best.team.map((i) => pool[i].player_slug).sort().join(",") : "";
   const myTeamSlugs = myTeamLineup ? myTeamLineup.players.map((pl) => pl.slug).sort().join(",") : "";
@@ -1457,6 +1487,12 @@ async function run(startPage, existingWv) {
             font-size:20px; line-height:1.4; font-weight:600; }
     .fact-l { font-size:13px; color:#cbbff0; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:10px; }
     .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
+    .claimbox { margin:22px 8px 0; padding:18px 14px; border-radius:16px; text-align:center;
+      background:rgba(124,252,154,.10); border:1px solid rgba(124,252,154,.45); }
+    .claimbox.miss { background:rgba(255,138,138,.10); border-color:rgba(255,138,138,.45); }
+    .claim-t { font-size:24px; font-weight:800; color:#7CFC9A; }
+    .claimbox.miss .claim-t { font-size:18px; color:#ff8a8a; }
+    .claim-s { font-size:13px; color:#cbbff0; margin-top:6px; }
     .mid.up { color:#7CFC9A; } .mid.down { color:#ff8a8a; }
     .gs { font-weight:700; } .gs.on { color:#ffd54a; }
     .tip { font-size:11px; color:#9d92bd; }
@@ -1530,10 +1566,14 @@ async function run(startPage, existingWv) {
     <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
     <div class="fact"><div class="fact-l">Did you know?</div>${esc(PLAYER_FACTS[Math.floor(Math.random() * PLAYER_FACTS.length)])}</div>
   </div>` : `${squad ? `<div class="page">
-    <div class="chance">${squad.play === false ? "Team" : teamLive ? `Team live: ${pct(teamLive.p)}` : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
-    <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts · ${squad.lineups.filter((l) => !l.mine).length} lineups in</div>
-    ${squad.play == null ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
-    ${teamLive ? `${liveHead(teamLive.now, teamLive.mean, squad.target, "now (top 3)")}
+    <div class="chance">${squad.play === false || squadClaim || squad.retryNote ? "Team" : teamLive ? `Team live: ${pct(teamLive.p)}` : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
+    <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts${squadClaim || squad.retryNote ? "" : ` · ${squad.lineups.filter((l) => !l.mine).length} lineups in`}</div>
+    ${squad.play == null || squadClaim || squad.retryNote ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
+    ${squadClaim ? `<div class="claimbox"><div class="claim-t">Claim your pack!</div>
+        <div class="claim-s">The squad cleared step ${squad.level + 1} (${squad.target} pts). Claim it in the Sorare app to unlock the next step.</div></div>`
+    : squad.retryNote ? `<div class="claimbox miss"><div class="claim-t">${esc(squad.retryNote)}</div>
+        <div class="claim-s">The script couldn't restart the squad at step 1; once you tap Retry, pull down to refresh.</div></div>`
+    : teamLive ? `${liveHead(teamLive.now, teamLive.mean, squad.target, "now (top 3)")}
       <div class="row sm">${teamCards.map((c) => card(c, "team")).join("")}</div>
       <div class="mates">${[...teamLive.all].sort((x, y) => y.now - x.now || y.counts - x.counts).map((o, k) => mateRow(o, k,
         `now ${Math.round(o.now)} → ${Math.round(o.mean)}`, o.topNow)).join("")}</div>`
@@ -1555,7 +1595,7 @@ async function run(startPage, existingWv) {
         ({ slug: c.player_slug, name: c.name, stars: c.stars, bonus: c.bonus, picture: c.picture })))}</template>` : ""}`;
     })()
       : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
-    ${squad.play === false ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
+    ${squad.play === false || squadClaim || squad.retryNote ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
   </div>` : ""}<div class="page">
     <div class="chance lineup">${arcadeLive ? `Live · chance ${pct(arcadeLive.p)}` : result ? `${title}: ${pct(chance)}` : "No lineup"}</div>
     <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
