@@ -20,6 +20,8 @@ STEPS = [
     ["step12_score_model.py"],
     ["step13_tonight.py"],
 ]
+# tomorrow's slate for the Arcade's "today + tomorrow" view; a failure here doesn't stop the refresh
+OPTIONAL = [["step13_tonight.py", (today + datetime.timedelta(days=1)).isoformat(), "--out=tomorrow_base.parquet"]]
 # The chance correction (step 14, made-up galleries, about 4 minutes): every Monday, when asked
 # (CALIBRATE=1, the "calibrate" box on a manual run), or if there is none yet.
 work = Path(os.environ.get("SNBA_WORK", Path(__file__).resolve().parent))
@@ -33,4 +35,10 @@ for step in STEPS:
     print("::endgroup::", flush=True)
     if r.returncode != 0:
         sys.exit(f"{step[0]} failed (exit {r.returncode})")
+for step in OPTIONAL:
+    print(f"::group::{' '.join(step)}", flush=True)
+    r = subprocess.run([sys.executable, "-u", str(here / step[0]), *step[1:]])
+    print("::endgroup::", flush=True)
+    if r.returncode != 0:
+        print(f"::warning::{step[0]} (optional) failed (exit {r.returncode})")
 print("refresh finished", datetime.datetime.now())

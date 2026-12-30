@@ -44,13 +44,24 @@ def norm(x):
     return " ".join(re.sub(r"[^a-z ]", " ", x).split())
 
 
+LAST_PENDING = set()  # teams that haven't filed tomorrow's report yet (set by injuries())
+
+
 def injuries(date):
-    """{normalised name: status} from your GitHub job (updated every 15 min), else the local table."""
+    """{normalised name: status} from your GitHub job (updated every 15 min), else the local table.
+    For tomorrow's games: the tomorrow part of the same report (teams file by 5 pm the day before)."""
+    LAST_PENDING.clear()
     try:
         d = requests.get(f"{INJURY_JSON}?t={int(time.time())}", timeout=8).json()
         if d.get("ok") and d.get("date_et") == str(date.date()):
             return {norm(k): STATUS.get(str(v).upper(), str(v)) for k, v in d["players"].items()}, \
                    f"NBA report via GitHub ({d.get('generated_at_utc', '?')} UTC)"
+        if d.get("ok") and d.get("date_tomorrow") == str(date.date()) and "players_tomorrow" in d:
+            LAST_PENDING.update(d.get("tomorrow_not_submitted") or [])
+            return {norm(k): STATUS.get(str(v).upper(), str(v)) for k, v in d["players_tomorrow"].items()}, \
+                   f"NBA report via GitHub, tomorrow's part ({d.get('generated_at_utc', '?')} UTC)"
+        if d.get("date_et", "") < str(date.date()):
+            return {}, "no report for that day yet: every player treated as available"
     except Exception:  # noqa: BLE001
         pass
     local = pd.read_parquet(RAW / "injuries.parquet")
@@ -132,10 +143,11 @@ def predict(df):
     return df
 
 
-def tonight_ranges(date):
+def tonight_ranges(date, base="tonight_base.parquet"):
     """Every player playing on `date` with tonight's score range (edition bonus not applied),
-    from the latest injury report and Sorare projections. Also used by the GitHub job."""
-    df = pd.read_parquet(PROCESSED / "tonight_base.parquet")
+    from the latest injury report and Sorare projections. Also used by the GitHub job
+    (base="tomorrow_base.parquet" for tomorrow's games)."""
+    df = pd.read_parquet(PROCESSED / base)
     if df.empty or pd.Timestamp(df["GAME_DATE"].iloc[0]) != date:
         raise SystemExit(f"tonight_base.parquet is not for {date.date()}: run the daily refresh first.")
     with ThreadPoolExecutor(2) as ex:
@@ -144,6 +156,7 @@ def tonight_ranges(date):
         (inj, inj_note), proj = f_inj.result(), f_proj.result()
 
     df["INJ_STATUS"] = df["NAME"].map(norm).map(inj).fillna("None")
+    df["REPORT_PENDING"] = df["TEAM"].isin(LAST_PENDING)
     df["INJ_RANK"] = df["INJ_STATUS"].map(RANK).fillna(-1)
     out = df[df["INJ_RANK"] >= 3]
     vac = out.groupby("TEAM").agg(VACATED_MIN=("USUAL_MIN", "sum"), N_OUT=("PLAYER_ID", "size"))

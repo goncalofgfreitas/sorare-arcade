@@ -6,8 +6,11 @@ works out the same history features the models were trained on, using only past 
 Injury status, freed-up minutes and Sorare's projection are left for the daily tool,
 which fetches them fresh each time it runs.
 
-Usage:  python step13_tonight.py [YYYY-MM-DD]
-Output: data/processed/tonight_base.parquet
+Usage:  python step13_tonight.py [YYYY-MM-DD] [--out NAME.parquet]
+Output: data/processed/tonight_base.parquet (or NAME.parquet, e.g. tomorrow_base.parquet)
+For a later date (tomorrow), games scheduled before it count as played for days of rest
+(a team playing tonight and tomorrow is on a back-to-back); the player history stops at the
+last finished game.
 """
 import sys
 from datetime import datetime
@@ -23,7 +26,7 @@ from step10_features import add_player_history, load_box, load_team_games
 ROSTER_DAYS = 30  # a player counts for the team he last played for within this many days
 
 
-def team_form(date):
+def team_form(date, games_before=None):
     """Each team's pace, defence and rest going into `date` (same definitions as step 10)."""
     t = pd.concat(pd.read_parquet(f) for f in sorted(RAW.glob("gamelog_T_*.parquet")))
     t["GAME_DATE"] = pd.to_datetime(t["GAME_DATE"])
@@ -39,6 +42,8 @@ def team_form(date):
         "DEF_L10": last10["PTS_ALLOWED"].sum() / last10["OPP_POSS"].sum(),
         "LAST_GAME": t.groupby("TEAM_ABBREVIATION")["GAME_DATE"].max(),
     })
+    if games_before is not None:  # tomorrow: tonight's games aren't in the logs yet
+        form["LAST_GAME"] = pd.concat([form["LAST_GAME"], games_before]).groupby(level=0).max()
     form["DAYS_REST"] = (date - form["LAST_GAME"]).dt.days
     return form
 
@@ -51,12 +56,25 @@ def tonight_games(date):
               "awayTeam_teamTricode", "gameDateTimeEst"]].set_axis(["GAME_ID", "HOME_T", "AWAY_T", "TIP_ET"], axis=1)
 
 
+def scheduled_before(date, today):
+    """Each team's last scheduled game day from today up to the day before `date`."""
+    s = pd.read_parquet(RAW / f"schedule_{CURRENT_SEASON}.parquet")
+    s["day"] = pd.to_datetime(s["gameDateEst"].str[:10])
+    s = s[(s["day"] >= today) & (s["day"] < date) & s["gameId"].astype(str).str.startswith("002")]
+    home = "homeTeam_tricode" if "homeTeam_tricode" in s else "homeTeam_teamTricode"
+    both = pd.concat([s[[home, "day"]].set_axis(["T", "day"], axis=1), s[["awayTeam_teamTricode", "day"]].set_axis(["T", "day"], axis=1)])
+    return both.groupby("T")["day"].max()
+
+
 def main():
-    date = pd.Timestamp(sys.argv[1] if len(sys.argv) > 1 else datetime.now(ZoneInfo("America/New_York")).date())
+    args = [a for a in sys.argv[1:] if not a.startswith("--out")]
+    out_name = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--out=")), "tonight_base.parquet")
+    today = pd.Timestamp(datetime.now(ZoneInfo("America/New_York")).date())
+    date = pd.Timestamp(args[0]) if args else today
     games = tonight_games(date)
     if games.empty:
         log.info("no regular-season games on %s", date.date())
-        pd.DataFrame().to_parquet(PROCESSED / "tonight_base.parquet")
+        pd.DataFrame().to_parquet(PROCESSED / out_name)
         return
     sides = pd.concat([
         games.assign(TEAM=games["HOME_T"], OPP=games["AWAY_T"], HOME=1),
@@ -73,7 +91,7 @@ def main():
     last = last[(date - last["GAME_DATE"]).dt.days <= ROSTER_DAYS]
     roster = last[["PLAYER_ID", "NAME", "TEAM", "teamId", "SEASON_ID", "SEASON"]].merge(sides, on="TEAM")
 
-    form = team_form(date)
+    form = team_form(date, scheduled_before(date, today) if date > today else None)
     rows = roster.assign(GAME_DATE=date, PLAYOFF=False,
                          TEAM_PACE_L10=roster["TEAM"].map(form["PACE_L10"]),
                          DAYS_REST_TEAM=roster["TEAM"].map(form["DAYS_REST"]),
@@ -87,8 +105,8 @@ def main():
     out = allrows[allrows["_TONIGHT"] == True].drop(columns=["_TONIGHT"])  # noqa: E712
     out["SEASON_PROGRESS"] = (date - hist[hist["SEASON"] == hist["SEASON"].max()]["GAME_DATE"].min()).days
     out["USUAL_MIN"] = out[["MIN_L1", "MIN_L10"]].mean(axis=1)
-    out.to_parquet(PROCESSED / "tonight_base.parquet", index=False)
-    log.info("tonight_base for %s: %d games, %d players", date.date(), len(games), len(out))
+    out.to_parquet(PROCESSED / out_name, index=False)
+    log.info("%s for %s: %d games, %d players", out_name, date.date(), len(games), len(out))
 
 
 if __name__ == "__main__":

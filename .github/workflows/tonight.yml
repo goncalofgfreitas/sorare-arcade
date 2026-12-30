@@ -50,7 +50,7 @@ jobs:
           git -C work config user.name "github-actions[bot]"
           git -C work config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           publish() {
-            git -C work add tonight.json
+            git -C work add tonight.json tomorrow.json 2>/dev/null || git -C work add tonight.json
             git -C work diff --cached --quiet && return 0
             git -C work commit -qm "tonight $(date -u +%FT%H:%M)"
             git -C work push -q origin HEAD:data || { git -C work pull -q --rebase origin data && git -C work push -q origin HEAD:data; }
