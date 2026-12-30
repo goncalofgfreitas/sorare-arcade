@@ -89,7 +89,8 @@ def main():
                 old = json.loads((WORK / "tonight.json").read_text(encoding="utf-8"))
                 if old.get("ok") and old.get("date", "") < str(date.date()):
                     print(f"Today's refresh hasn't run yet: keeping tonight.json for {old['date']}")
-                    write_tomorrow(date)
+                    # last night is still the slate: its "tomorrow" is today (yesterday's tomorrow_base)
+                    write_tomorrow(pd.Timestamp(old["date"]))
                     return
             except (OSError, ValueError):
                 pass

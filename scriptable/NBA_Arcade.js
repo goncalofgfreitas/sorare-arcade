@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261230.1827";
+const SCRIPT_VERSION = "20261230.1832";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1018,7 +1018,8 @@ async function run(startPage, existingWv) {
   const bySlugT = new Map((tonight.ok ? tonight.players : []).map((p) => [p.player_slug, p]));
   // tomorrow's games: usable when the file is for the day after tonight's slate
   const nextDayET = (() => { const d = new Date(slateET + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();
-  const tmw = tonight.ok && !lastNightOn && !refreshRunning && tomorrowD?.date === nextDayET ? tomorrowD : null;
+  // (after midnight in New York, while last night is still on, "tomorrow" is the new day)
+  const tmw = tonight.ok && !refreshRunning && tomorrowD?.date === nextDayET ? tomorrowD : null;
   const tmwInj = liveInj?.tomorrow?.date === nextDayET ? liveInj.tomorrow : null;
   // a lineup can hold a player from tomorrow's games: his range comes from tomorrow's file
   if (tmw) for (const p of tmw.players) if (!bySlugT.has(p.player_slug)) bySlugT.set(p.player_slug, { ...p, day: 1 });
