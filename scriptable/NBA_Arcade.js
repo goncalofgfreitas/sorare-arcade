@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261230.1720";
+const SCRIPT_VERSION = "20261230.1739";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1476,8 +1476,7 @@ async function run(startPage, existingWv) {
     ${v.sugg && !arcadeLive ? `<div class="crit" id="curarc${v.key || ""}">${v.same ? "This is your current lineup ✓" : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
     ${v.showSub ? `<a class="swap" id="arcsub${v.key || ""}" href="sorare-action://arcade${v.key ? "?v=1" : ""}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
-    <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range"
-      : "big number = average score, range = 10%–90% (edition bonus included)"}${v.note ? `<br>${esc(v.note)}` : ""}<br>${esc(info)}</div>`;
+    <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range<br>" : ""}${esc(info)}</div>`;
     const tallRow = (p) => (p.injury && p.injury !== "None") || ((!p.lv || p.lv.state === "pre") && p.tip_et);
     // teams in the lineup that haven't filed today's injury report yet: their absences aren't known
     const pendToday = !arcadeLive && liveInj?.pending?.length ? [...new Set(team.filter((p) => liveInj.pending.includes(p.team)).map((p) => p.team))] : [];
@@ -1498,7 +1497,7 @@ async function run(startPage, existingWv) {
       const note = [`${nTmw} of the 5 play tomorrow`,
         tmwInj ? `tomorrow's injuries: ${tmwInj.size ? "NBA report" : "none listed yet"}` : "tomorrow's injuries: report not read",
         pend.length ? `${pend.join(", ")} not reported yet: absences not known` : "", noRw ? "no Rotowire yet for tomorrow: our model alone" : ""].filter(Boolean).join(" · ");
-      const extra = 22 * rows2.filter((row) => row.some(tallRow)).length + 26 + (showSub ? 48 : 0) + 40 + 18;   // + switch, + note line
+      const extra = 22 * rows2.filter((row) => row.some(tallRow)).length + 26 + (showSub ? 48 : 0) + 40 - 18;   // + switch, one footer line
       arcViews.push({ key: 1, res: result2, chance: chance2, expected: r.total, sign: r.total > target ? ">" : r.total < target ? "<" : "=",
         rows: rows2, sugg, same, showSub, note, cw: cwFor(extra), injRows: rows2.filter((row) => row.some(tallRow)).length });
     }
@@ -1578,7 +1577,7 @@ async function run(startPage, existingWv) {
     .claim-s { font-size:13px; color:#cbbff0; margin-top:6px; }
     .mid.up { color:#7CFC9A; } .mid.down { color:#ff8a8a; }
     .gs { font-weight:700; } .gs.on { color:#ffd54a; }
-    .tip { font-size:11px; color:#9d92bd; }
+    .tip { font-size:11px; color:#9d92bd; white-space:nowrap; }
     .cmp.live { gap:26px; }
     .cmp.live .n { font-size:34px; }
     .bar { position:relative; height:8px; margin:0 26px 10px; border-radius:4px; background:rgba(255,255,255,.12); }
@@ -1633,7 +1632,7 @@ async function run(startPage, existingWv) {
     arcInjRows = injRows;
     const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
       (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0) +   // lineup status line and submit button
-      (arcViews.length > 1 ? 40 : 0) + (arcViews[0].note ? 18 : 0);   // the Today / + Tomorrow switch, a note line
+      (arcViews.length > 1 ? 40 : 0) - (arcadeLive ? 0 : 18);   // the Today / + Tomorrow switch; one footer line before games
     const cw = cwFor(extra);
     return cw ? ` style="--cw: ${cw}"` : "";
   })()}>
@@ -1839,7 +1838,7 @@ ${arcViews.map((v) => `<div class="arcv" id="arcv${v.key}"${v.key ? ` style="dis
               // take back its space; the other view now shows whether it matches what you sent
               const other = arcViews[1 - k];
               const otherSame = other ? arcKey(other.sugg || []) === arcKey(v.sugg) : false;
-              const cw = k ? cwFor(22 * v.injRows + 26 + 40 + 18) : cwFor(22 * arcInjRows + 26 + (arcViews.length > 1 ? 40 : 0));
+              const cw = k ? cwFor(22 * v.injRows + 26 + 40 - 18) : cwFor(22 * arcInjRows + 26 + (arcViews.length > 1 ? 40 : 0) - 18);
               await wv.evaluateJavaScript(`(() => { const b = document.getElementById("${id("arcsub")}"); if (b) b.remove();
                 const c = document.getElementById("${id("curarc")}"); if (c) c.textContent = "This is your current lineup ✓";
                 const o = document.getElementById("${other ? "curarc" + (1 - k || "") : "none"}");
