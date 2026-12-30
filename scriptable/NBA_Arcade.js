@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261230.1703";
+const SCRIPT_VERSION = "20261230.1720";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1467,6 +1467,7 @@ async function run(startPage, existingWv) {
     // one Arcade view (today, or today + tomorrow): the same page, its own lineup
     const arcBody = (v) => `<div class="chance lineup">${arcadeLive ? `Live · chance ${pct(arcadeLive.p)}` : v.res ? `${title}: ${pct(v.chance)}` : "No lineup"}</div>
     <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
+    ${arcViews.length > 1 ? `<div class="seg">${arcViews.map((w) => `<button type="button" class="${w.key === v.key ? "on" : ""}" onclick="av(${w.key})">${w.key === 0 ? "Today" : "+ Tomorrow"}${w.res ? ` · ${pct(w.chance)}` : ""}</button>`).join("")}</div>` : ""}
     ${arcadeLive ? liveHead(arcadeLive.now, arcadeLive.mean, target, "now") : v.res ? `<div class="cmp">
         <div><div class="n">${v.expected}</div><div class="l">expected</div></div>
         <div class="s" style="color:${v.expected > target ? "#7CFC9A" : "#ff8a8a"}">${v.sign}</div>
@@ -1565,10 +1566,10 @@ async function run(startPage, existingWv) {
             font-size:20px; line-height:1.4; font-weight:600; }
     .fact-l { font-size:13px; color:#cbbff0; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:10px; }
     .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
-    .seg { display:flex; gap:6px; justify-content:center; margin:6px auto 2px; }
-    .seg a { padding:6px 12px; border-radius:16px; font-size:13px; font-weight:700; color:#cbbff0;
-      background:rgba(255,255,255,.08); text-decoration:none; }
-    .seg a.on { background:#7CFC9A; color:#14102a; }
+    .seg { display:flex; gap:6px; justify-content:center; margin:8px auto 2px; position:relative; z-index:3; }
+    .seg button { -webkit-appearance:none; appearance:none; border:0; padding:7px 13px; border-radius:16px; font:inherit;
+      font-size:13px; font-weight:700; color:#cbbff0; background:rgba(255,255,255,.08); cursor:pointer; touch-action:manipulation; }
+    .seg button.on { background:#7CFC9A; color:#14102a; }
     .claimbox { margin:22px 8px 0; padding:18px 14px; border-radius:16px; text-align:center;
       background:rgba(124,252,154,.10); border:1px solid rgba(124,252,154,.45); }
     .claimbox.miss { background:rgba(255,138,138,.10); border-color:rgba(255,138,138,.45); }
@@ -1680,8 +1681,7 @@ async function run(startPage, existingWv) {
       : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
     ${squad.play === false || squadClaim || squad.retryNote ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
   </div>` : ""}<div class="page">
-${arcViews.length > 1 ? `<div class="seg" id="arcseg">${arcViews.map((v) => `<a id="arcsg${v.key}" class="${v.key === 0 ? "on" : ""}" onclick="av(${v.key})">${v.key === 0 ? "Today" : "+ Tomorrow"}${v.res ? ` · ${pct(v.chance)}` : ""}</a>`).join("")}</div>` : ""}
-    ${arcViews.map((v) => `<div class="arcv" id="arcv${v.key}"${v.key ? ` style="display:none${v.cw ? `;--cw:${v.cw}` : ""}"` : ""}>${arcBody(v)}</div>`).join("")}
+${arcViews.map((v) => `<div class="arcv" id="arcv${v.key}"${v.key ? ` style="display:none${v.cw ? `;--cw:${v.cw}` : ""}"` : ""}>${arcBody(v)}</div>`).join("")}
   </div><div class="page">
     <div class="chance">Daily pick${pickLive ? `: ${pct(pickLive.p)}` : pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
     <div class="board">${pickLive ? `Live · ${gameState(pickLive.lv)}` : pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
@@ -1723,12 +1723,8 @@ ${arcViews.length > 1 ? `<div class="seg" id="arcseg">${arcViews.map((v) => `<a 
     pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
     // tap a teammate's name: show or hide their lineup
     function tog(k) { const e = document.getElementById("mt" + k); if (e) e.classList.toggle("open"); }
-    function av(k) {   // Arcade: Today / + Tomorrow
-      for (const j of [0, 1]) {
-        const v = document.getElementById("arcv" + j), b = document.getElementById("arcsg" + j);
-        if (v) v.style.display = j === k ? "" : "none";
-        if (b) b.className = j === k ? "on" : "";
-      }
+    function av(k) {   // Arcade: Today / + Tomorrow (each view draws its own switch)
+      for (const j of [0, 1]) { const v = document.getElementById("arcv" + j); if (v) v.style.display = j === k ? "" : "none"; }
     }
     // tap a card: the script works out that player's panel and slides it in
     function pp(i) { location.href = "sorare-action://player?i=" + i; }
