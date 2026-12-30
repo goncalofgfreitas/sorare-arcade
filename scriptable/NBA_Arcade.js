@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261230.1023";
+const SCRIPT_VERSION = "20261230.1618";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -62,6 +62,7 @@ const MAX_HALF_STARS = 32;     // 16 stars
 const N_SIMS = 8000;           // simulated nights per lineup (more = steadier, slower)
 const USABLE = ["None", "Available", "Probable"];  // NBA report statuses that count as playing
 const MANUAL_OUT = [];         // names to leave out by hand, e.g. ["Jayson Tatum"]
+const TWO_DAY_FROM_STEP = 1;   // the Arcade's "today + tomorrow" view from this step up
 const FORCE_STEP = null;       // e.g. 5 to look at step 5 whatever your board says
 const STALE_AFTER_MIN = 90;    // warn if tonight.json is older than this
 const MIN_DAILY_PICKER = 7;     // daily pick: projection must beat the last-10 average by more than this
@@ -402,6 +403,17 @@ async function fetchTonight() {
     players: [], targets: [150, 180, 210, 230, 260, 290], calibration: null };
 }
 
+// Tomorrow's games (the Arcade's "today + tomorrow" view): same fields as tonight.json; null if missing
+const TOMORROW_URL = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/data/tomorrow.json";
+async function fetchTomorrow() {
+  try {
+    const req = new Request(TOMORROW_URL);
+    req.timeoutInterval = 12;
+    const d = await loadJson(req, "Tomorrow's ranges (GitHub)");
+    return d && d.ok && Array.isArray(d.players) ? d : null;
+  } catch (e) { console.log("Tomorrow's ranges: " + e.message); return null; }
+}
+
 // Shown on days with no games: one at random
 const PLAYER_FACTS = [
   "Immanuel Quickley is passionate about drumming.",
@@ -482,6 +494,14 @@ async function fetchInjuries(todayET) {
     const map = new Map();
     for (const [name, st] of Object.entries(d.players)) map.set(normName(name), STATUS_CASE[String(st).toUpperCase()] || String(st));
     map.reportTime = reportTimeLisbon(d.report_url);
+    // tomorrow's part of the same report (teams file by 5 pm New York the day before)
+    if (d.players_tomorrow && d.date_tomorrow) {
+      const t = new Map();
+      for (const [name, st] of Object.entries(d.players_tomorrow)) t.set(normName(name), STATUS_CASE[String(st).toUpperCase()] || String(st));
+      t.date = d.date_tomorrow;
+      t.pending = d.tomorrow_not_submitted || [];
+      map.tomorrow = t;
+    }
     return map;
   } catch (e) { return null; }
 }
@@ -926,9 +946,9 @@ let RUN_LINES = [];
 async function run(startPage, existingWv) {
   const t0 = Date.now();
   const todayET0 = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-  let [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday, updated] = await Promise.all(
+  let [cards, board, tonight, liveInj, liveProj, background, squad, submitted, dailyPick, gamesToday, updated, tomorrowD] = await Promise.all(
     [fetchCards(), fetchBoard(), fetchTonight(), fetchInjuries(todayET0), fetchProjections(todayET0), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), fetchGamesToday(todayET0),
-     existingWv ? null : UPDATE]);
+     existingWv ? null : UPDATE, fetchTomorrow()]);
   if (updated === "installed" && (await offerRestart()) === "restart") return "restart";
 
   // last night's Squad step: missed -> retry it (back to step 1) and carry on; cleared -> remind to claim the pack
@@ -995,6 +1015,12 @@ async function run(startPage, existingWv) {
 
   let result = null, chance = null, submittedTeam = null;
   const bySlugT = new Map((tonight.ok ? tonight.players : []).map((p) => [p.player_slug, p]));
+  // tomorrow's games: usable when the file is for the day after tonight's slate
+  const nextDayET = (() => { const d = new Date(slateET + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();
+  const tmw = tonight.ok && !lastNightOn && !refreshRunning && tomorrowD?.date === nextDayET ? tomorrowD : null;
+  const tmwInj = liveInj?.tomorrow?.date === nextDayET ? liveInj.tomorrow : null;
+  // a lineup can hold a player from tomorrow's games: his range comes from tomorrow's file
+  if (tmw) for (const p of tmw.players) if (!bySlugT.has(p.player_slug)) bySlugT.set(p.player_slug, { ...p, day: 1 });
   const subRows = (submitted || []).map((a) => {
     const t = bySlugT.get(a.slug);
     return t ? { ...t, name: a.name, stars: a.stars, bonus: a.bonus, picture: a.picture, lv: a.live }
@@ -1013,6 +1039,17 @@ async function run(startPage, existingWv) {
   } else if (tonight.ok) {
     result = bestLineup(pool, target);  // only players whose game hasn't started
     if (result) chance = correctedChance(result.p, target, tonight.calibration);
+  }
+  // "today + tomorrow": the same pool plus your players who play tomorrow and not tonight
+  // (tomorrow's injury report decides who's out: Out, Doubtful and Questionable are left out, as tonight)
+  let pool2 = null, result2 = null, chance2 = null, tmwNotes = [];
+  if (tmw && !subLocked && step >= TWO_DAY_FROM_STEP) {
+    const tonightSlugs = new Set(tonight.players.map((p) => p.player_slug));
+    const b = buildPool(cards, tmw, tmwInj, null);
+    tmwNotes = b.notes;
+    pool2 = [...pool, ...b.pool.filter((r) => !tonightSlugs.has(r.player_slug)).map((r) => ({ ...r, day: 1 }))];
+    result2 = bestLineup(pool2, target);
+    if (result2) chance2 = correctedChance(result2.p, target, tonight.calibration);
   }
 
   // ---------- Daily pick ----------
@@ -1260,7 +1297,7 @@ async function run(startPage, existingWv) {
           <div class="teams">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
           ${liveBits(p) || `<div class="mid">${p.missing ? "–" : p.avgShow ?? (ctx === "arcade" ? shownAvg.get(p) : null) ?? Math.round(rangeMean(p) * p.bonus)}</div>
           <div class="range">${p.missing ? "no range" : `${Math.round(p.q10 * p.bonus)}–${Math.round(p.q90 * p.bonus)}`}</div>
-          ${(!p.lv || p.lv.state === "pre") && p.tip_et ? `<div class="tip">tip ${esc(tipLisbon(p.tip_et))}</div>` : ""}
+          ${(!p.lv || p.lv.state === "pre") && p.tip_et ? `<div class="tip">${p.day === 1 ? "tmrw" : "tip"} ${esc(tipLisbon(p.tip_et))}</div>` : ""}
           ${p.injury && p.injury !== "None" ? `<div class="inj">${esc(p.injury)}</div>` : ""}`}
         </div></div>`;
     };
@@ -1277,7 +1314,7 @@ async function run(startPage, existingWv) {
       for (let i = 0; i < LIVE_N; i++) out[i] = sc + (base && share > 0 ? base[i] * bonus * share : 0);
       return out;
     };
-    const lineupOf = (e) => e.ctx === "arcade" ? team : e.ctx === "team" ? teamCards : null;
+    const lineupOf = (e) => e.ctx === "arcade" ? (e.p.view === 1 ? arcViews[1].rows.flat() : team) : e.ctx === "team" ? teamCards : null;
     const squadUsers = (slug) => (squad?.lineups || []).filter((l) => (l.players || []).some((x) => x.slug === slug))
       .map((l) => (l.mine ? "you" : l.user));
     const box = (inner, style = "") => `<div class="pbox" style="${style}">${inner}</div>`;
@@ -1327,7 +1364,7 @@ async function run(startPage, existingWv) {
           ${p.picture ? `<img src="${esc(p.picture)}" alt="">` : `<div class="pimg">${esc((p.name || "?").split(" ").map((w) => w[0]).join("").slice(0, 2))}</div>`}
           <div class="pwho"><h2>${esc(p.name || "")}</h2>
             <div class="psub">${live && score ? `<span class="gs on">${gameState(lv)}</span> · ${score}`
-              : `<b>${esc(t.team || "")}</b> v ${esc(t.opp || "")}${live ? ` · <span class="gs on">${gameState(lv)}</span>` : t.tip_et ? ` · tip ${esc(tipLisbon(t.tip_et))}` : ""}`}</div>
+              : `<b>${esc(t.team || "")}</b> v ${esc(t.opp || "")}${live ? ` · <span class="gs on">${gameState(lv)}</span>` : t.tip_et ? ` · ${t.day === 1 ? "tomorrow" : "tip"} ${esc(tipLisbon(t.tip_et))}` : ""}`}</div>
             <div class="psub" style="color:#ffd54a;font-weight:700">${p.stars != null ? `${p.stars}★ ` : ""}${b > 1 ? `+${Math.round((b - 1) * 100)}%` : ""}
               ${playing ? "" : `<span style="color:#cbbff0;font-weight:500">${t.injury && t.injury !== "None" ? `· ${esc(t.injury)}` : "· no injury listed"}</span>`}</div></div>
           </div>`;
@@ -1350,7 +1387,7 @@ async function run(startPage, existingWv) {
           ${note ? `<div class="pnote">${note}</div>` : ""}
           ${why ? `<div class="pwhy">${esc(why.charAt(0).toUpperCase() + why.slice(1))}</div>` : ""}`);
         h += box(`<div class="prow">${stat(t.p_plays != null ? pct(t.p_plays) : "–", "chance he plays")}<div style="text-align:right">${stat(t.exp_min != null ? `${Math.round(t.exp_min)} min` : "–", "projected minutes")}</div></div>`);
-        if (e.ctx === "arcade" && !subLocked && result) h += box(`<div class="pl">His value to your Arcade lineup</div><div id="pv" class="pv">Working out the best swap…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
+        if (e.ctx === "arcade" && !subLocked && (e.p.view === 1 ? result2 : result)) h += box(`<div class="pl">His value to your Arcade lineup</div><div id="pv" class="pv">Working out the best swap…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
         if (e.ctx === "pick" && !pickLocked) h += box(`<div class="pl">His chance of clearing the daily pick</div><div id="pv" class="pv">Working out the best alternative…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
         const risks = [];
         if (lineup && sameGame >= 2) risks.push(`<span class="pw">!</span>${sameGame + 1} of your ${lineup.length} players are in ${esc(t.team)} v ${esc(t.opp)}: one blowout hits them all`);
@@ -1399,7 +1436,10 @@ async function run(startPage, existingWv) {
     }
 
     // his value to your suggested Arcade lineup: chance with him vs the best card that could take his place
+    const resultToday = result, poolToday = pool;
     function bestSwap(e) {
+      // the view the card was tapped in: today, or today + tomorrow
+      const result = e.p.view === 1 ? result2 : resultToday, pool = e.p.view === 1 ? pool2 : poolToday;
       const lineupIdx = result.team, slug = e.p.player_slug;
       const j = lineupIdx.find((i) => pool[i].player_slug === slug);
       if (j == null) return null;
@@ -1423,6 +1463,39 @@ async function run(startPage, existingWv) {
     }
     // Sorare-like layout: two on top, three below
     const rows = team.length ? [team.slice(0, 2), team.slice(2)] : [];
+    // one Arcade view (today, or today + tomorrow): the same page, its own lineup
+    const arcBody = (v) => `<div class="chance lineup">${arcadeLive ? `Live · chance ${pct(arcadeLive.p)}` : v.res ? `${title}: ${pct(v.chance)}` : "No lineup"}</div>
+    <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
+    ${arcadeLive ? liveHead(arcadeLive.now, arcadeLive.mean, target, "now") : v.res ? `<div class="cmp">
+        <div><div class="n">${v.expected}</div><div class="l">expected</div></div>
+        <div class="s" style="color:${v.expected > target ? "#7CFC9A" : "#ff8a8a"}">${v.sign}</div>
+        <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
+    ${v.rows.map((r) => `<div class="row">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
+    ${v.sugg && !arcadeLive ? `<div class="crit" id="curarc${v.key || ""}">${v.same ? "This is your current lineup ✓" : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
+    ${v.showSub ? `<a class="swap" id="arcsub${v.key || ""}" href="sorare-action://arcade${v.key ? "?v=1" : ""}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
+    ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
+    <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range"
+      : "big number = average score, range = 10%–90% (edition bonus included)"}${v.key ? `<br>${esc(v.note)}` : ""}<br>${esc(info)}</div>`;
+    const tallRow = (p) => (p.injury && p.injury !== "None") || ((!p.lv || p.lv.state === "pre") && p.tip_et);
+    const arcViews = [{ key: 0, res: result, chance, expected, sign, rows, sugg: arcSuggested, same: arcSame, showSub: showArcSubmit }];
+    if (pool2 && result2 && !submittedTeam && !arcadeLive) {
+      const sugg = result2.team.map((i) => pool2[i]);
+      const r = roundToTotal(sugg.map((p) => rangeMean(p) * p.bonus));
+      const t2 = sugg.map((p, i) => ({ ...p, view: 1, avgShow: r.ints[i] })).sort((a, b) => b.mean * b.bonus - a.mean * a.bonus);
+      const rows2 = [t2.slice(0, 2), t2.slice(2)];
+      const same = !!submitted?.length && arcKey(sugg) === arcKey(submitted);
+      const showSub = !same && !!board?.myCurrentStep?.id && sugg.every((p) => p.card_slug) &&
+        !/^(LIVE|DONE|COMPLETED|FAILED|LOST|WON)$/.test(board.myCurrentStep.state || "");
+      const nTmw = sugg.filter((p) => p.day === 1).length;
+      const pend = (tmwInj?.pending || []).filter((tc) => sugg.some((p) => p.day === 1 && p.team === tc));
+      const noRw = sugg.some((p) => p.day === 1 && p.rotowire === false);
+      const note = [`${nTmw} of the 5 play tomorrow`,
+        tmwInj ? `tomorrow's injuries: ${tmwInj.size ? "NBA report" : "none listed yet"}` : "tomorrow's injuries: report not read",
+        pend.length ? `${pend.join(", ")} not reported yet` : "", noRw ? "no Rotowire yet for tomorrow: our model alone" : ""].filter(Boolean).join(" · ");
+      const extra = 22 * rows2.filter((row) => row.some(tallRow)).length + 26 + (showSub ? 48 : 0) + 40 + 18;   // + switch, + note line
+      arcViews.push({ key: 1, res: result2, chance: chance2, expected: r.total, sign: r.total > target ? ">" : r.total < target ? "<" : "=",
+        rows: rows2, sugg, same, showSub, note, cw: cwFor(extra), injRows: rows2.filter((row) => row.some(tallRow)).length });
+    }
     const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <style>
     html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
@@ -1487,6 +1560,10 @@ async function run(startPage, existingWv) {
             font-size:20px; line-height:1.4; font-weight:600; }
     .fact-l { font-size:13px; color:#cbbff0; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:10px; }
     .crit { text-align:center; font-size:13px; color:#cbbff0; margin-top:10px; }
+    .seg { display:flex; gap:6px; justify-content:center; margin:6px auto 2px; }
+    .seg a { padding:6px 12px; border-radius:16px; font-size:13px; font-weight:700; color:#cbbff0;
+      background:rgba(255,255,255,.08); text-decoration:none; }
+    .seg a.on { background:#7CFC9A; color:#14102a; }
     .claimbox { margin:22px 8px 0; padding:18px 14px; border-radius:16px; text-align:center;
       background:rgba(124,252,154,.10); border:1px solid rgba(124,252,154,.45); }
     .claimbox.miss { background:rgba(255,138,138,.10); border-color:rgba(255,138,138,.45); }
@@ -1549,7 +1626,8 @@ async function run(startPage, existingWv) {
     const injRows = rows.filter((r) => r.some(tall)).length;
     arcInjRows = injRows;
     const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
-      (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0);   // lineup status line and submit button
+      (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0) +   // lineup status line and submit button
+      (arcViews.length > 1 ? 40 : 0);   // the Today / + Tomorrow switch
     const cw = cwFor(extra);
     return cw ? ` style="--cw: ${cw}"` : "";
   })()}>
@@ -1597,17 +1675,8 @@ async function run(startPage, existingWv) {
       : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
     ${squad.play === false || squadClaim || squad.retryNote ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
   </div>` : ""}<div class="page">
-    <div class="chance lineup">${arcadeLive ? `Live · chance ${pct(arcadeLive.p)}` : result ? `${title}: ${pct(chance)}` : "No lineup"}</div>
-    <div class="board">${esc(boardLine).replace(" · lineup already set", "<br>lineup already set")}</div>
-    ${arcadeLive ? liveHead(arcadeLive.now, arcadeLive.mean, target, "now") : result ? `<div class="cmp">
-        <div><div class="n">${expected}</div><div class="l">expected</div></div>
-        <div class="s">${sign}</div>
-        <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
-    ${rows.map((r) => `<div class="row">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
-    ${arcSuggested && !arcadeLive ? `<div class="crit" id="curarc">${arcSame ? "This is your current lineup ✓" : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
-    ${showArcSubmit ? `<a class="swap" id="arcsub" href="sorare-action://arcade">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
-    ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
-    <div class="foot">${arcadeLive ? "green = on pace for his pre-game middle score · projected = now + the rest of each range" : "big number = average score, range = 10%–90% (edition bonus included)"}<br>${esc(info)}</div>
+${arcViews.length > 1 ? `<div class="seg" id="arcseg">${arcViews.map((v) => `<a id="arcsg${v.key}" class="${v.key === 0 ? "on" : ""}" onclick="av(${v.key})">${v.key === 0 ? "Today" : "+ Tomorrow"}${v.res ? ` · ${pct(v.chance)}` : ""}</a>`).join("")}</div>` : ""}
+    ${arcViews.map((v) => `<div class="arcv" id="arcv${v.key}"${v.key ? ` style="display:none${v.cw ? `;--cw:${v.cw}` : ""}"` : ""}>${arcBody(v)}</div>`).join("")}
   </div><div class="page">
     <div class="chance">Daily pick${pickLive ? `: ${pct(pickLive.p)}` : pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
     <div class="board">${pickLive ? `Live · ${gameState(pickLive.lv)}` : pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
@@ -1649,6 +1718,13 @@ async function run(startPage, existingWv) {
     pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
     // tap a teammate's name: show or hide their lineup
     function tog(k) { const e = document.getElementById("mt" + k); if (e) e.classList.toggle("open"); }
+    function av(k) {   // Arcade: Today / + Tomorrow
+      for (const j of [0, 1]) {
+        const v = document.getElementById("arcv" + j), b = document.getElementById("arcsg" + j);
+        if (v) v.style.display = j === k ? "" : "none";
+        if (b) b.className = j === k ? "on" : "";
+      }
+    }
     // tap a card: the script works out that player's panel and slides it in
     function pp(i) { location.href = "sorare-action://player?i=" + i; }
     function showPanel(html) {
@@ -1749,21 +1825,28 @@ async function run(startPage, existingWv) {
         return false;
       }
       if (String(req.url).startsWith("sorare-action://arcade")) {
-        if (!submittingArc && showArcSubmit) {
+        const k = /[?&]v=1/.test(String(req.url)) ? 1 : 0, v = arcViews[k];
+        if (!submittingArc && v?.showSub) {
           submittingArc = true;
+          const id = (x) => x + (k || "");
           (async () => {
-            const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("arcsub"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
+            const set = (txt, cls) => wv.evaluateJavaScript(`(() => { const b = document.getElementById("${id("arcsub")}"); if (b) { b.textContent = ${JSON.stringify(txt)}; b.className = "swap ${cls}"; } return 1; })()`).catch(() => {});
             await set("Submitting…", "busy");
             try {
-              await submitSquadLineup(board.myCurrentStep.id, submitted?.lineupId || null, arcSuggested);
+              await submitSquadLineup(board.myCurrentStep.id, submitted?.lineupId || null, v.sugg);
               // no new suggestion until the next run or a pull to refresh: drop the button and let the cards
-              // take back its space
-              const cw = cwFor(22 * arcInjRows + 26);
-              await wv.evaluateJavaScript(`(() => { const b = document.getElementById("arcsub"); if (b) b.remove();
-                const c = document.getElementById("curarc"); if (c) c.textContent = "This is your current lineup ✓";
-                ${cw ? `document.body.style.setProperty("--cw", ${JSON.stringify(cw)});` : `document.body.style.removeProperty("--cw");`}
+              // take back its space; the other view now shows whether it matches what you sent
+              const other = arcViews[1 - k];
+              const otherSame = other ? arcKey(other.sugg || []) === arcKey(v.sugg) : false;
+              const cw = k ? cwFor(22 * v.injRows + 26 + 40 + 18) : cwFor(22 * arcInjRows + 26 + (arcViews.length > 1 ? 40 : 0));
+              await wv.evaluateJavaScript(`(() => { const b = document.getElementById("${id("arcsub")}"); if (b) b.remove();
+                const c = document.getElementById("${id("curarc")}"); if (c) c.textContent = "This is your current lineup ✓";
+                const o = document.getElementById("${other ? "curarc" + (1 - k || "") : "none"}");
+                if (o) o.textContent = ${JSON.stringify(otherSame ? "This is your current lineup ✓" : "Your current lineup is different")};
+                ${k ? `const vv = document.getElementById("arcv1"); if (vv) ${cw ? `vv.style.setProperty("--cw", ${JSON.stringify(cw)})` : `vv.style.removeProperty("--cw")`};`
+                  : cw ? `document.body.style.setProperty("--cw", ${JSON.stringify(cw)});` : `document.body.style.removeProperty("--cw");`}
                 return 1; })()`).catch(() => {});
-              console.log("Arcade lineup submitted");
+              console.log(`Arcade lineup submitted (${k ? "today + tomorrow" : "today"} view)`);
             } catch (e) {
               await set(`Couldn't submit: ${e.message}`.slice(0, 80), "err");
               submittingArc = false;
