@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1625";
+const SCRIPT_VERSION = "20261231.1627";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1826,11 +1826,11 @@ ${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " 
     const goHome = () => { pg.style.scrollSnapType = "none"; pg.scrollLeft = home * pg.clientWidth; pg.style.scrollSnapType = ""; draw(home); };
     goHome();
     window.addEventListener("load", goHome);
-    // the Profile page (last) loads its data the first time it's shown
+    // the Profile page (last) loads in the background once this page is up, so it's ready when you get there
     let profAsked = false;
-    const profCheck = (k) => { if (!profAsked && document.getElementById("profpage") && k === n - 1) { profAsked = true; location.href = "sorare-action://profile"; } };
-    pg.addEventListener("scroll", () => { const k = Math.round(pg.scrollLeft / pg.clientWidth); draw(k); profCheck(k); });
-    window.addEventListener("load", () => profCheck(home));
+    const profLoad = () => { if (!profAsked && document.getElementById("profpage")) { profAsked = true; location.href = "sorare-action://profile"; } };
+    pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
+    window.addEventListener("load", () => setTimeout(profLoad, 400));
     // tap a teammate's name: show or hide their lineup
     // squad rows as tall as the screen allows with room for all 10 squad lineups (no scrolling)
     function fitMates() {
