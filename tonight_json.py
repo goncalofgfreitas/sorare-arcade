@@ -79,6 +79,8 @@ def main():
            "targets": ARCADE_TARGETS}
     cal = json.loads((MODELS / "calibration.json").read_text())
     out.update({"calibration": cal["calibration"], "thresholds": cal["thresholds"]})
+    if cal.get("team_calibration"):
+        out["team_calibration"] = cal["team_calibration"]   # Team mode chance correction (step 15)
     try:
         df, inj_note, proj = tonight_ranges(date)
     except SystemExit as e:  # no games tonight, or the morning refresh hasn't run

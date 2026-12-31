@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1332";
+const SCRIPT_VERSION = "20261231.1338";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -730,6 +730,13 @@ function correctedChance(p, target, cal) {
   return 1 / (1 + Math.exp(-z));
 }
 
+// Team chance shown before games: the simulated chance corrected on past nights replayed with made-up
+// squads (step 15 on GitHub), like the Arcade's; the raw one runs high. The lineup choice is unchanged:
+// the correction keeps the order of chances.
+let TEAM_CAL = null;
+const teamChance = (p) => (TEAM_CAL && SQUAD_TARGET ? correctedChance(p, SQUAD_TARGET, TEAM_CAL) : p);
+let SQUAD_TARGET = null;
+
 // ---------- Team mode (Sorare "squad"): the top 3 lineups of the squad count ----------
 async function fetchSquad() {
   try {
@@ -967,6 +974,8 @@ async function run(startPage, existingWv) {
     }
   }
   const squadClaim = squad?.state === "CLAIMABLE";
+  TEAM_CAL = tonight?.team_calibration || null;
+  SQUAD_TARGET = squad?.target || null;
 
   // Which night: after midnight in New York, last night's games can still be on. Until 3 hours after
   // last night's last tip-off the page stays on last night (live view); after that the daily refresh
@@ -1225,7 +1234,7 @@ async function run(startPage, existingWv) {
     lines.push(`No valid lineup (${pool.length} of your players available tonight)`);
   }
   if (squad && squad.play != null) lines.push(`Captain's call: ${squad.play ? "PLAY" : "SKIP"} tonight`);
-  if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(plan.best.p)} with ${teamCards.map((p) => p.name).join(", ")}`);
+  if (plan?.best) lines.push(`Team (${squad.title}, ${squad.target}): ${pct(teamChance(plan.best.p))} with ${teamCards.map((p) => p.name).join(", ")}`);
   if (picker && pickChance != null) lines.push(`Daily pick chance of clearing: ${pct(pickChance)}`);
   if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
   if (warn) lines.push("⚠ " + warn);
@@ -1673,7 +1682,7 @@ async function run(startPage, existingWv) {
     <div class="board">${esc(boardLine.replace(" · lineup already set", ""))}</div>
     <div class="fact"><div class="fact-l">Did you know?</div>${esc(PLAYER_FACTS[Math.floor(Math.random() * PLAYER_FACTS.length)])}</div>
   </div>` : `${squad ? `<div class="page">
-    <div class="chance">${squad.play === false || squadClaim || squad.retryNote ? "Team" : teamLive ? `Team live: ${pct(teamLive.p)}` : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
+    <div class="chance">${squad.play === false || squadClaim || squad.retryNote ? "Team" : teamLive ? `Team live: ${pct(teamLive.p)}` : `Team: ${plan?.best ? pct(teamChance(plan.best.p)) : "–"}`}</div>
     <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts${squadClaim || squad.retryNote ? "" : ` · ${squad.lineups.length} lineups in`}</div>
     ${squad.play == null || squadClaim || squad.retryNote ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
     ${squadClaim ? `<div class="claimbox"><div class="claim-t">Claim your pack!</div>
@@ -1702,7 +1711,7 @@ async function run(startPage, existingWv) {
         ({ slug: c.player_slug, name: c.name, stars: c.stars, bonus: c.bonus, picture: c.picture })))}</template>` : ""}`;
     })()
       : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
-    ${squad.play === false || squadClaim || squad.retryNote ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
+    ${squad.play === false || squadClaim || squad.retryNote ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup${tonight.team_calibration ? "" : " · simulated chance (no correction yet)"}</div>`}
   </div>` : ""}<div class="page">
 ${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " lh" : ""}" id="arcv${v.key}"${v.key ? ` style="display:none"` : ""}>${arcBody(v)}</div>`).join("")}
   </div><div class="page">

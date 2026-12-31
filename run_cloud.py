@@ -27,6 +27,9 @@ OPTIONAL = [["step13_tonight.py", (today + datetime.timedelta(days=1)).isoformat
 work = Path(os.environ.get("SNBA_WORK", Path(__file__).resolve().parent))
 if today.weekday() == 0 or os.environ.get("CALIBRATE") == "1" or not (work / "models" / "calibration.json").exists():
     STEPS.append(["step14_backtest.py"])
+    OPTIONAL.append(["step15_team_calibration.py"])   # Team mode correction, about 1 minute
+elif "team_calibration" not in (work / "models" / "calibration.json").read_text():
+    OPTIONAL.append(["step15_team_calibration.py"])
 
 here = Path(__file__).resolve().parent
 for step in STEPS:
