@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1627";
+const SCRIPT_VERSION = "20261231.1631";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -626,9 +626,9 @@ function profileHtml(P) {
   h += box(`<div class="pgrid c2" style="text-align:center">
     <div><div class="n">${opened.length}</div><div class="l">packs opened</div></div>
     <div><div class="n">${done ? `${Math.round(done.percentage * 100)}%` : "–"}</div><div class="l">collection completed</div></div></div>`);
-  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players</div><div class="row sm">${top.map((t) =>
+  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players (times out of a pack)</div><div class="row sm">${top.map((t) =>
     `<div class="card"><div class="cimg">${t.picture ? `<img src="${pesc(t.picture)}" alt="">` : `<div class="noimg">${pesc(t.name)}</div>`}</div>
-      <div class="badge"><div class="top">${t.stars ? `${t.stars}★` : ""}</div><div class="mid">${t.n}×</div></div></div>`).join("")}</div>`);
+      <div class="badge"><div class="top">${t.stars ? `${t.stars}★` : ""}</div><div class="mid">${t.n}</div><div class="range">${t.n === 1 ? "pull" : "pulls"}</div></div></div>`).join("")}</div>`);
   const bs = stats.find((x) => x.taskLineup);
   if (bs) h += box(`<div class="prow"><span>${pesc(bs.label || "Best lineup")}</span><b>${Math.round(bs.taskLineup.score)} pts</b></div>
     <div class="row sm">${bs.taskLineup.taskAppearances.map((a) => `<div class="card"><div class="cimg">${a.card?.pictureUrl ? `<img src="${pesc(a.card.pictureUrl)}" alt="">` : `<div class="noimg">${pesc(a.anyPlayer?.displayName || "")}</div>`}</div>
