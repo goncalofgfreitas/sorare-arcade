@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261230.1832";
+const SCRIPT_VERSION = "20261231.0129";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1484,12 +1484,11 @@ async function run(startPage, existingWv) {
         <div class="s" style="color:${v.expected > target ? "#7CFC9A" : "#ff8a8a"}">${v.sign}</div>
         <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
     ${v.rows.map((r) => `<div class="row">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
-    ${v.sugg && v.kind !== "live" ? `<div class="crit" id="curarc${v.key || ""}">${v.same ? "This is your current lineup ✓"
-      : subLocked ? "Your lineup is locked. Cancelling it in the Sorare app is free; this one uses a life when its first game starts"
+    ${v.sugg && v.kind !== "live" && !subLocked ? `<div class="crit" id="curarc${v.key || ""}">${v.same ? "This is your current lineup ✓"
       : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
     ${v.showSub ? `<a class="swap" id="arcsub${v.key || ""}" href="sorare-action://arcade${v.key ? `?v=${v.key}` : ""}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
-    <div class="foot">${v.kind === "live" ? "green = on pace for his pre-game middle score · projected = now + the rest of each range<br>" : ""}${esc(info)}</div>`;
+    <div class="foot">${esc(info)}</div>`;
     const tallRow = (p) => (p.injury && p.injury !== "None") || ((!p.lv || p.lv.state === "pre") && p.tip_et);
     // teams in the lineup that haven't filed today's injury report yet: their absences aren't known
     const pendToday = !arcadeLive && liveInj?.pending?.length ? [...new Set(team.filter((p) => liveInj.pending.includes(p.team)).map((p) => p.team))] : [];
@@ -1507,7 +1506,7 @@ async function run(startPage, existingWv) {
       const showSub = !subLocked && !same && !!board?.myCurrentStep?.id && sugg.every((p) => p.card_slug) &&
         !/^(LIVE|DONE|COMPLETED|FAILED|LOST|WON)$/.test(board.myCurrentStep.state || "");
       const injRows = rows2.filter((row) => row.some(tallRow)).length;
-      const extra = 22 * injRows + 26 + (showSub ? 48 : 0) + 40 - 18;   // status line, button, switch, one footer line
+      const extra = 22 * injRows + (subLocked ? 0 : 26) + (showSub ? 48 : 0) + 40 - 18;   // status line, button, switch, one footer line
       arcViews.push({ key, kind, res, pool: pl, chance: ch, expected: r.total, sign: r.total > target ? ">" : r.total < target ? "<" : "=",
         rows: rows2, sugg, same, showSub, cw: cwFor(extra), injRows });
     };
@@ -1644,7 +1643,7 @@ async function run(startPage, existingWv) {
     arcInjRows = injRows;
     const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
       (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0) +   // lineup status line and submit button
-      (arcViews.length > 1 ? 40 : 0) - (arcadeLive ? 0 : 18);   // the Today / + Tomorrow switch; one footer line before games
+      (arcViews.length > 1 ? 40 : 0) - 18;   // the view switch; the footer is one line
     const cw = cwFor(extra);
     return cw ? ` style="--cw: ${cw}"` : "";
   })()}>
