@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1638";
+const SCRIPT_VERSION = "20261231.2105";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -610,7 +610,8 @@ async function fetchProfile() {
         ... on BestScoreManagerProfileStat { taskLineup { score
           taskAppearances { score bonus anyPlayer { slug displayName } card { pictureUrl gameplayTierStars } } } } } } }`)).currentUser),
     step("packs", () => pagedNodes(`query P($after: String) { currentUser { packs(sport: NBA, first: 50, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { id claimed cards { ${CARD_FIELDS} } } } } }`, (d) => d.currentUser?.packs, 60)),
+      pageInfo { hasNextPage endCursor } nodes { id claimed cards { ${CARD_FIELDS} }
+        commonPlayers { pictureUrl anyPlayer { slug displayName } } } } } }`, (d) => d.currentUser?.packs, 60)),
     // reward boxes: a slot can hold a card or a whole pack
     step("reward boxes", () => pagedNodes(`query B($after: String) { currentUser { probabilisticBundles(sport: NBA, first: 50, after: $after) {
       pageInfo { hasNextPage endCursor } nodes { id opened
@@ -620,7 +621,13 @@ async function fetchProfile() {
       pageInfo { hasNextPage endCursor } nodes { ${CARD_FIELDS} } } } }`, (d) => d.currentUser?.pulledCards, 60)),
     revealed(season), revealed(season - 1),
   ]);
-  return Object.assign(res, { me, packs: packs || [], bundles: bundles || [], pulled: pulled || [], revealed: [rev0, rev1].filter(Boolean), season });
+  // essence you got from scrapping (only needed when the packs don't list their common players)
+  const listed = (packs || []).some((pk) => pk.commonPlayers?.length);
+  const essence = listed ? [] : await step("essence history", () => pagedNodes(`query E($after: String) { currentUser {
+    cardShardsHistoryTransactions(rarity: common, sport: NBA, filterBy: CREDIT, first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor } nodes { __typename date label description totalQuantity } } } }`,
+    (d) => d.currentUser?.cardShardsHistoryTransactions, 60)) || [];
+  return Object.assign(res, { me, packs: packs || [], bundles: bundles || [], pulled: pulled || [], revealed: [rev0, rev1].filter(Boolean), essence, season });
 }
 
 function profileHtml(P) {
@@ -628,7 +635,7 @@ function profileHtml(P) {
   const opened = P.packs.filter((pk) => pk.claimed !== false);
   // every card you got, from every list Sorare keeps (packs, reward boxes, card pulls, cards revealed per
   // season), each card counted once even when two lists hold it; then players ranked by how many
-  const seen = new Map(), from = { packs: 0, boxes: 0, pulls: 0, revealed: 0 };
+  const seen = new Map(), from = { packs: 0, boxes: 0, pulls: 0, revealed: 0, scrapped: 0 };
   const add = (c, src) => { if (c?.slug && c.anyPlayer?.slug && !seen.has(c.slug)) { seen.set(c.slug, c); from[src]++; } };
   const packIds = new Set();
   for (const pk of opened) { packIds.add(pk.id); for (const c of pk.cards) add(c, "packs"); }
@@ -638,8 +645,28 @@ function profileHtml(P) {
   }
   for (const c of P.pulled) add(c, "pulls");
   for (const r of P.revealed) for (const c of r.cards || []) add(c, "revealed");
+  // players you scrapped for essence: no card is left, so they come from each pack's list of common players
+  // (kept and scrapped); a pack's player counts as many times as the more complete of its two lists says
+  const scrapped = [];
+  for (const pk of opened) {
+    const kept = new Map(), drawn = new Map();
+    for (const c of pk.cards) if (c.anyPlayer?.slug) kept.set(c.anyPlayer.slug, (kept.get(c.anyPlayer.slug) || 0) + 1);
+    for (const cp of pk.commonPlayers || []) if (cp.anyPlayer?.slug) drawn.set(cp.anyPlayer.slug, { n: (drawn.get(cp.anyPlayer.slug)?.n || 0) + 1, cp });
+    for (const [slug, d] of drawn) for (let i = kept.get(slug) || 0; i < d.n; i++)
+      scrapped.push({ anyPlayer: d.cp.anyPlayer, pictureUrl: d.cp.pictureUrl });
+  }
+  // no lists in the packs: essence entries that name a player you've had
+  if (!scrapped.length && P.essence?.length) {
+    const names = new Map();
+    for (const c of seen.values()) names.set(c.anyPlayer.displayName, c);
+    for (const e of P.essence) {
+      const text = `${e.label || ""} ${e.description || ""}`;
+      for (const [nm, c] of names) if (nm && text.includes(nm)) { scrapped.push({ anyPlayer: c.anyPlayer, pictureUrl: c.pictureUrl }); break; }
+    }
+  }
+  from.scrapped = scrapped.length;
   const byPlayer = new Map();
-  for (const c of seen.values()) {
+  for (const c of [...seen.values(), ...scrapped]) {
     const k = c.anyPlayer?.slug; if (!k) continue;
     const e = byPlayer.get(k) || { name: c.anyPlayer.displayName, n: 0, picture: c.pictureUrl, stars: c.gameplayTierStars ?? TIER_STARS[c.gameplayTier] };
     e.n++; if (c.pictureUrl) e.picture = c.pictureUrl;
@@ -655,8 +682,8 @@ function profileHtml(P) {
     <div><div class="n">${opened.length}</div><div class="l">packs opened</div></div>
     <div><div class="n">${done ? `${Math.round(done.percentage * 100)}%` : "–"}</div><div class="l">collection completed</div></div></div>`);
   const revTotal = P.revealed.reduce((t, r) => t + (r.total || 0), 0);
-  const srcLine = `${seen.size} cards counted: ${from.packs} from packs, ${from.boxes} from reward boxes, ${from.pulls} from card pulls, ${from.revealed} more from cards revealed${revTotal ? ` (Sorare says ${revTotal} revealed in the last two seasons)` : ""}`;
-  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players (times you got him)</div><div class="row sm">${top.map((t) =>
+  const srcLine = `${seen.size + from.scrapped} players unpacked: ${from.packs} kept from packs, ${from.scrapped} scrapped for essence, ${from.boxes} from reward boxes, ${from.pulls} from card pulls, ${from.revealed} more from cards revealed${revTotal ? ` (Sorare says ${revTotal} cards revealed in the last two seasons)` : ""}${!from.scrapped ? " · Sorare didn't list the scrapped ones" : ""}`;
+  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players (kept or scrapped)</div><div class="row sm">${top.map((t) =>
     `<div class="card"><div class="cimg">${t.picture ? `<img src="${pesc(t.picture)}" alt="">` : `<div class="noimg">${pesc(t.name)}</div>`}</div>
       <div class="badge"><div class="top">${t.stars ? `${t.stars}★` : ""}</div><div class="mid">${t.n}</div><div class="range">${t.n === 1 ? "pull" : "pulls"}</div></div></div>`).join("")}</div>
     <div class="pl" style="margin-top:6px;font-size:11px">${pesc(srcLine)}</div>`);
