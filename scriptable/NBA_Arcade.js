@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1012";
+const SCRIPT_VERSION = "20261231.1132";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1484,7 +1484,7 @@ async function run(startPage, existingWv) {
         <div><div class="n">${v.expected}</div><div class="l">expected</div></div>
         <div class="s" style="color:${v.expected > target ? "#7CFC9A" : "#ff8a8a"}">${v.sign}</div>
         <div><div class="n">${target}</div><div class="l">target</div></div></div>` : ""}
-    ${v.rows.map((r) => `<div class="row">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
+    ${v.rows.map((r, i) => `<div class="row${arcViews.length > 1 && rowTall[i] ? " tallrow" : ""}">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
     ${v.sugg && v.kind !== "live" && !subLocked ? `<div class="crit" id="curarc${v.key || ""}">${v.same ? "This is your current lineup ✓"
       : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
     ${v.showSub ? `<a class="swap" id="arcsub${v.key || ""}" href="sorare-action://arcade${v.key ? `?v=${v.key}` : ""}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
@@ -1513,6 +1513,13 @@ async function run(startPage, existingWv) {
     };
     if (arcadeLive && resultFree) freshView("today", resultFree, pool, chanceFree);
     if (pool2 && result2 && (arcadeLive || !submittedTeam)) freshView("tomorrow", result2, pool2, chance2);
+    // every view gets the same card size and the same heights (header, the box under each card row),
+    // so switching views doesn't move or resize the cards: the size is the one that fits the fullest view
+    const anyLiveHead = arcViews.some((v) => v.kind === "live");
+    const rowTall = [0, 1].map((r) => arcViews.some((v) => (v.rows[r] || []).some(tallRow)));
+    const viewExtra = (v) => 22 * rowTall.filter(Boolean).length + (anyLiveHead ? 30 : 0) +
+      (v.sugg && v.kind !== "live" && !subLocked ? 26 : 0) + (v.showSub ? 48 : 0) + (arcViews.length > 1 ? 40 : 0) - 18;
+    const arcCw = () => cwFor(Math.max(...arcViews.map(viewExtra)));
     const html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <style>
     html { background:#3a1f6e; }  /* also behind the sheet's top bar and when the page bounces */
@@ -1527,6 +1534,8 @@ async function run(startPage, existingWv) {
     .cmp { display:flex; justify-content:center; align-items:center; gap:22px; margin:2px 0 8px; }
     .cmp .n { font-size:38px; font-weight:800; line-height:1; text-align:center; }
     .cmp .l { font-size:12px; color:#cbbff0; text-align:center; margin-top:3px; }
+    .arcv.lh .cmp:not(.live) { margin-bottom:22px; }   /* the space of the live bar, so cards line up across views */
+    .arcv.lh .badge, .arcv .tallrow .badge { min-height:79px; } .arcv .tallrow .badge { min-height:93px; }
     .cmp .s { font-size:38px; font-weight:800; color:${result && expected > target ? "#7CFC9A" : "#ff8a8a"}; }
     .row { display:flex; justify-content:center; gap:8px; margin-bottom:8px; }
     .card { width:var(--cw); display:flex; flex-direction:column; align-items:center; }
@@ -1645,7 +1654,7 @@ async function run(startPage, existingWv) {
     const extra = 22 * injRows + (arcadeLive ? 30 : 0) +
       (arcSuggested && !arcadeLive ? 26 : 0) + (showArcSubmit ? 48 : 0) +   // lineup status line and submit button
       (arcViews.length > 1 ? 40 : 0) - 18;   // the view switch; the footer is one line
-    const cw = cwFor(extra);
+    const cw = arcViews.length > 1 ? arcCw() : cwFor(extra);
     return cw ? ` style="--cw: ${cw}"` : "";
   })()}>
   <div class="ptr" id="ptr">Pull to refresh</div>
@@ -1692,7 +1701,7 @@ async function run(startPage, existingWv) {
       : squad.play === false ? "" : `<div class="crit">${tonight.ok ? "Not enough of your players tonight" : "No ranges for tonight yet"}</div>`}
     ${squad.play === false || squadClaim || squad.retryNote ? "" : `<div class="foot">${teamLive ? "now = scored so far (top 3 marked) · → projected final · " : ""}tap a name to see the lineup · simulated chance (no correction yet)</div>`}
   </div>` : ""}<div class="page">
-${arcViews.map((v) => `<div class="arcv" id="arcv${v.key}"${v.key ? ` style="display:none${v.cw ? `;--cw:${v.cw}` : ""}"` : ""}>${arcBody(v)}</div>`).join("")}
+${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " lh" : ""}" id="arcv${v.key}"${v.key ? ` style="display:none"` : ""}>${arcBody(v)}</div>`).join("")}
   </div><div class="page">
     <div class="chance">Daily pick${pickLive ? `: ${pct(pickLive.p)}` : pickChance != null ? `: ${pct(pickChance)}` : ""}</div>
     <div class="board">${pickLive ? `Live · ${gameState(pickLive.lv)}` : pickLocked ? "Your pick · game under way" : "Sorare projection vs last-10 average"}</div>
@@ -1849,12 +1858,12 @@ ${arcViews.map((v) => `<div class="arcv" id="arcv${v.key}"${v.key ? ` style="dis
               // no new suggestion until the next run or a pull to refresh: drop the button and let the cards
               // take back its space; the other view now shows whether it matches what you sent
               const others = arcViews.filter((o) => o.key !== k && o.sugg);
-              const cw = k ? cwFor(22 * v.injRows + 26 + 40 - 18) : cwFor(22 * arcInjRows + 26 + (arcViews.length > 1 ? 40 : 0) - 18);
+              v.showSub = false;
+              const cw = arcViews.length > 1 ? arcCw() : cwFor(22 * arcInjRows + 26 - 18);
               await wv.evaluateJavaScript(`(() => { const b = document.getElementById("${id("arcsub")}"); if (b) b.remove();
                 const c = document.getElementById("${id("curarc")}"); if (c) c.textContent = "This is your current lineup ✓";
                 ${others.map((o) => `{ const e = document.getElementById("curarc${o.key || ""}"); if (e) e.textContent = ${JSON.stringify(arcKey(o.sugg) === arcKey(v.sugg) ? "This is your current lineup ✓" : "Your current lineup is different")}; }`).join("\n")}
-                ${k ? `const vv = document.getElementById("arcv${k}"); if (vv) ${cw ? `vv.style.setProperty("--cw", ${JSON.stringify(cw)})` : `vv.style.removeProperty("--cw")`};`
-                  : cw ? `document.body.style.setProperty("--cw", ${JSON.stringify(cw)});` : `document.body.style.removeProperty("--cw");`}
+                ${cw ? `document.body.style.setProperty("--cw", ${JSON.stringify(cw)});` : `document.body.style.removeProperty("--cw");`}
                 return 1; })()`).catch(() => {});
               console.log(`Arcade lineup submitted (${k ? "today + tomorrow" : "today"} view)`);
             } catch (e) {
