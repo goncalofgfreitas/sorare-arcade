@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1150";
+const SCRIPT_VERSION = "20261231.1326";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -674,9 +674,11 @@ function candidates(pool) {
   return [...found.values()];
 }
 
-function bestLineup(pool, target) {
+function bestLineup(pool, target, shared = null) {
   if (pool.length < TEAM_SIZE) return null;
-  const sims = pool.map((p) => simulatePlayer(p, N_SIMS));
+  // shared: simulated nights already drawn for the first players of this pool (the Today view's), reused so
+  // the same lineup gets exactly the same chance in both views
+  const sims = pool.map((p, i) => shared?.[i] || simulatePlayer(p, N_SIMS));
   let best = null;
   for (const team of candidates(pool)) {
     let hits = 0, sum = 0;
@@ -1058,7 +1060,7 @@ async function run(startPage, existingWv) {
     const b = buildPool(cards, tmw, tmwInj, null);
     tmwNotes = b.notes;
     pool2 = [...pool, ...b.pool.filter((r) => !tonightSlugs.has(r.player_slug)).map((r) => ({ ...r, day: 1 }))];
-    result2 = bestLineup(pool2, target);
+    result2 = bestLineup(pool2, target, (subLocked ? resultFree : result)?.sims);   // pool2 starts with today's pool
     if (result2) chance2 = correctedChance(result2.p, target, tonight.calibration);
   }
 
