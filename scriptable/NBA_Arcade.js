@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1631";
+const SCRIPT_VERSION = "20261231.1638";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -589,29 +589,57 @@ async function pagedNodes(q, path, maxPages) {
   return out;
 }
 
+const CARD_FIELDS = `slug pictureUrl gameplayTier gameplayTierStars anyPlayer { slug displayName }`;
+
 async function fetchProfile() {
   const res = { errors: [] };
   const step = async (name, fn) => { try { return await fn(); } catch (e) { res.errors.push(`${name}: ${e.message}`); console.log(`Profile ${name}: ${e.message}`); return null; } };
-  const [me, packs] = await Promise.all([
+  const [ny, nm] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date()).split("-").map(Number);
+  const season = nm >= 10 ? ny : ny - 1;   // NBA season start year (2026 = 2026-27)
+  const revealed = (yr) => step(`revealed ${yr}`, async () => {
+    let total = null;
+    const cards = await pagedNodes(`query R($after: String) { currentUser { revealedCardsSummary(seasonStartYear: ${yr}, sport: NBA) { totalCards
+      cards(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${CARD_FIELDS} } } } } }`,
+      (d) => { total = d.currentUser?.revealedCardsSummary?.totalCards ?? total; return d.currentUser?.revealedCardsSummary?.cards; }, 80);
+    return { cards, total };
+  });
+  const [me, packs, bundles, pulled, rev0, rev1] = await Promise.all([
     step("profile", async () => (await gql(`query { currentUser { nickname pictureUrl
       setManagerProfileStats(sport: NBA) { label
         ... on CollectionCompletionManagerProfileStat { percentage }
         ... on BestScoreManagerProfileStat { taskLineup { score
           taskAppearances { score bonus anyPlayer { slug displayName } card { pictureUrl gameplayTierStars } } } } } } }`)).currentUser),
     step("packs", () => pagedNodes(`query P($after: String) { currentUser { packs(sport: NBA, first: 50, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { id claimed
-        cards { pictureUrl gameplayTier gameplayTierStars anyPlayer { slug displayName } } } } } }`,
-      (d) => d.currentUser?.packs, 60)),
+      pageInfo { hasNextPage endCursor } nodes { id claimed cards { ${CARD_FIELDS} } } } } }`, (d) => d.currentUser?.packs, 60)),
+    // reward boxes: a slot can hold a card or a whole pack
+    step("reward boxes", () => pagedNodes(`query B($after: String) { currentUser { probabilisticBundles(sport: NBA, first: 50, after: $after) {
+      pageInfo { hasNextPage endCursor } nodes { id opened
+        items { ... on ProbabilisticBundleSlotCardItem { anyCard { ${CARD_FIELDS} } }
+                ... on ProbabilisticBundleSlotPackItem { pack { id cards { ${CARD_FIELDS} } } } } } } } }`, (d) => d.currentUser?.probabilisticBundles, 60)),
+    step("pulled cards", () => pagedNodes(`query C($after: String) { currentUser { pulledCards(sport: NBA, first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor } nodes { ${CARD_FIELDS} } } } }`, (d) => d.currentUser?.pulledCards, 60)),
+    revealed(season), revealed(season - 1),
   ]);
-  return Object.assign(res, { me, packs: packs || [] });
+  return Object.assign(res, { me, packs: packs || [], bundles: bundles || [], pulled: pulled || [], revealed: [rev0, rev1].filter(Boolean), season });
 }
 
 function profileHtml(P) {
   const me = P.me || {};
   const opened = P.packs.filter((pk) => pk.claimed !== false);
-  // most pulled players, by how many times each came out of your packs
+  // every card you got, from every list Sorare keeps (packs, reward boxes, card pulls, cards revealed per
+  // season), each card counted once even when two lists hold it; then players ranked by how many
+  const seen = new Map(), from = { packs: 0, boxes: 0, pulls: 0, revealed: 0 };
+  const add = (c, src) => { if (c?.slug && c.anyPlayer?.slug && !seen.has(c.slug)) { seen.set(c.slug, c); from[src]++; } };
+  const packIds = new Set();
+  for (const pk of opened) { packIds.add(pk.id); for (const c of pk.cards) add(c, "packs"); }
+  for (const b of P.bundles) if (b.opened !== false) for (const it of b.items || []) {
+    if (it.anyCard) add(it.anyCard, "boxes");
+    if (it.pack && !packIds.has(it.pack.id)) for (const c of it.pack.cards || []) add(c, "boxes");
+  }
+  for (const c of P.pulled) add(c, "pulls");
+  for (const r of P.revealed) for (const c of r.cards || []) add(c, "revealed");
   const byPlayer = new Map();
-  for (const c of opened.flatMap((pk) => pk.cards)) {
+  for (const c of seen.values()) {
     const k = c.anyPlayer?.slug; if (!k) continue;
     const e = byPlayer.get(k) || { name: c.anyPlayer.displayName, n: 0, picture: c.pictureUrl, stars: c.gameplayTierStars ?? TIER_STARS[c.gameplayTier] };
     e.n++; if (c.pictureUrl) e.picture = c.pictureUrl;
@@ -626,9 +654,12 @@ function profileHtml(P) {
   h += box(`<div class="pgrid c2" style="text-align:center">
     <div><div class="n">${opened.length}</div><div class="l">packs opened</div></div>
     <div><div class="n">${done ? `${Math.round(done.percentage * 100)}%` : "–"}</div><div class="l">collection completed</div></div></div>`);
-  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players (times out of a pack)</div><div class="row sm">${top.map((t) =>
+  const revTotal = P.revealed.reduce((t, r) => t + (r.total || 0), 0);
+  const srcLine = `${seen.size} cards counted: ${from.packs} from packs, ${from.boxes} from reward boxes, ${from.pulls} from card pulls, ${from.revealed} more from cards revealed${revTotal ? ` (Sorare says ${revTotal} revealed in the last two seasons)` : ""}`;
+  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players (times you got him)</div><div class="row sm">${top.map((t) =>
     `<div class="card"><div class="cimg">${t.picture ? `<img src="${pesc(t.picture)}" alt="">` : `<div class="noimg">${pesc(t.name)}</div>`}</div>
-      <div class="badge"><div class="top">${t.stars ? `${t.stars}★` : ""}</div><div class="mid">${t.n}</div><div class="range">${t.n === 1 ? "pull" : "pulls"}</div></div></div>`).join("")}</div>`);
+      <div class="badge"><div class="top">${t.stars ? `${t.stars}★` : ""}</div><div class="mid">${t.n}</div><div class="range">${t.n === 1 ? "pull" : "pulls"}</div></div></div>`).join("")}</div>
+    <div class="pl" style="margin-top:6px;font-size:11px">${pesc(srcLine)}</div>`);
   const bs = stats.find((x) => x.taskLineup);
   if (bs) h += box(`<div class="prow"><span>${pesc(bs.label || "Best lineup")}</span><b>${Math.round(bs.taskLineup.score)} pts</b></div>
     <div class="row sm">${bs.taskLineup.taskAppearances.map((a) => `<div class="card"><div class="cimg">${a.card?.pictureUrl ? `<img src="${pesc(a.card.pictureUrl)}" alt="">` : `<div class="noimg">${pesc(a.anyPlayer?.displayName || "")}</div>`}</div>
