@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1132";
+const SCRIPT_VERSION = "20261231.1150";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1402,7 +1402,7 @@ async function run(startPage, existingWv) {
         if (e.ctx === "pick" && !pickLocked) h += box(`<div class="pl">His chance of clearing the daily pick</div><div id="pv" class="pv">Working out the best alternative…</div>`, "border:1px solid rgba(124,252,154,.35);background:rgba(124,252,154,.08)");
         const risks = [];
         if (lineup && sameGame >= 2) risks.push(`<span class="pw">!</span>${sameGame + 1} of your ${lineup.length} players are in ${esc(t.team)} v ${esc(t.opp)}: one blowout hits them all`);
-        if (users.length && e.ctx !== "arcade") risks.push(`<span class="pd">◦</span>In ${users.length} squad lineup${users.length > 1 ? "s" : ""} (${esc(users.join(", "))})${e.ctx === "team" && users.filter((u) => u !== "you").length ? ": your copy adds less to the Team" : ""}`);
+        if (users.length && e.ctx !== "arcade" && e.ctx !== "pick") risks.push(`<span class="pd">◦</span>In ${users.length} squad lineup${users.length > 1 ? "s" : ""} (${esc(users.join(", "))})${e.ctx === "team" && users.filter((u) => u !== "you").length ? ": your copy adds less to the Team" : ""}`);
         if (risks.length) h += `<div class="prisk">${risks.map((r) => `<div>${r}</div>`).join("")}</div>`;
         return h;
       }
@@ -1422,7 +1422,7 @@ async function run(startPage, existingWv) {
         if (isBlowout(lv)) h += box(`<div style="font-weight:700;color:#ffd54a">Blowout watch · ${lv.diff}-point game</div>
           <div class="pnote" style="color:#e6defa">Starters often rest from here at this margin. His likely final already allows for fewer minutes.</div>`, "border:1px solid rgba(255,213,74,.4);background:rgba(255,213,74,.08)");
       }
-      if (users.length && e.ctx !== "arcade") {
+      if (users.length && e.ctx !== "arcade" && e.ctx !== "pick") {
         h += box(`<div class="pl">Team</div><div style="font-size:14px;margin-top:4px">In ${users.length} squad lineup${users.length > 1 ? "s" : ""}: ${esc(users.join(", "))}</div>`);
       }
       return h;
