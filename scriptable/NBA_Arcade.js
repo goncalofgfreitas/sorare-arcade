@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1326";
+const SCRIPT_VERSION = "20261231.1332";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1573,7 +1573,8 @@ async function run(startPage, existingWv) {
     .row.sm .v { margin:0 2px; font-size:9px; }
     .row.sm .mid { font-size:16px; }
     .mates { margin:6px 4px 0; font-size:12px; }
-    .mate { display:flex; justify-content:space-between; padding:4px 8px; border-radius:8px; background:rgba(20,12,40,.6); margin-bottom:3px; }
+    .mate { display:flex; justify-content:space-between; align-items:center; padding:0 10px; border-radius:8px; background:rgba(20,12,40,.6);
+      margin-bottom:3px; box-sizing:border-box; min-height:var(--mh, 24px); font-size:var(--mf, 12px); }
     .mate .who { font-weight:700; } .mate .num { color:#cbbff0; }
     .mate.out { opacity:.55; }
     .mate.me { box-shadow: inset 0 0 0 1.5px #7CFC9A; }
@@ -1673,7 +1674,7 @@ async function run(startPage, existingWv) {
     <div class="fact"><div class="fact-l">Did you know?</div>${esc(PLAYER_FACTS[Math.floor(Math.random() * PLAYER_FACTS.length)])}</div>
   </div>` : `${squad ? `<div class="page">
     <div class="chance">${squad.play === false || squadClaim || squad.retryNote ? "Team" : teamLive ? `Team live: ${pct(teamLive.p)}` : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
-    <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts${squadClaim || squad.retryNote ? "" : ` · ${squad.lineups.filter((l) => !l.mine).length} lineups in`}</div>
+    <div class="board">${esc(squad.title)} · Step ${squad.level + 1} of 5 · ${squad.target} pts${squadClaim || squad.retryNote ? "" : ` · ${squad.lineups.length} lineups in`}</div>
     ${squad.play == null || squadClaim || squad.retryNote ? "" : `<div class="call ${squad.play ? "play" : "skip"}">${squad.play ? "PLAY" : "SKIP"}</div>`}
     ${squadClaim ? `<div class="claimbox"><div class="claim-t">Claim your pack!</div>
         <div class="claim-s">The squad cleared step ${squad.level + 1} (${squad.target} pts). Claim it in the Sorare app to unlock the next step.</div></div>`
@@ -1744,6 +1745,16 @@ ${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " 
     window.addEventListener("load", goHome);
     pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
     // tap a teammate's name: show or hide their lineup
+    // squad rows as tall as the screen allows with room for all 10 squad lineups (no scrolling)
+    function fitMates() {
+      document.querySelectorAll(".mates").forEach((m) => {
+        const top = m.getBoundingClientRect().top, avail = window.innerHeight - top - 74;   // footer line + page dots
+        const h = Math.max(24, Math.min(54, Math.floor(avail / 10) - 3));
+        m.style.setProperty("--mh", h + "px");
+        m.style.setProperty("--mf", Math.max(12, Math.min(17, Math.round(h * 0.36))) + "px");
+      });
+    }
+    window.addEventListener("load", fitMates);
     function tog(k) { const e = document.getElementById("mt" + k); if (e) e.classList.toggle("open"); }
     function av(k) {   // Arcade: Live / Today / + Tomorrow (each view draws its own switch)
       document.querySelectorAll(".arcv").forEach((v) => { v.style.display = v.id === "arcv" + k ? "" : "none"; });
