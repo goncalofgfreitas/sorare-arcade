@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.0129";
+const SCRIPT_VERSION = "20261231.1012";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -244,7 +244,7 @@ async function fetchSubmitted() {
     // shared lineup/appearance fields: Arcade players come back as threshold-picker appearances
     const q = (live) => `query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep { myLineups {
       ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
-        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } } } } } }`;
+        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) averageScore(type: LAST_TEN_PLAYED_SO5_AVERAGE_SCORE) } pictureUrl } } } } } } }`;
     const lineups = (await gqlLive(q(true), q(false), "Arcade lineup")).currentUser.setBoard?.myCurrentStep?.myLineups || [];
     const l = lineups.find((x) => x?.taskAppearances?.length);
     if (!l) return [];
@@ -734,17 +734,17 @@ async function fetchSquad() {
     const q = (live) => `query { currentUser { slug nickname squad(sport: NBA) { playsCurrentMatchday captain { slug nickname } }
       setBoard(mode: SQUAD, sport: NBA) { title myCurrentStep { id level target state
       myLineups { ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
-        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } }
+        anyPlayer { slug displayName gameplayTierStars(gameMode: SET) averageScore(type: LAST_TEN_PLAYED_SO5_AVERAGE_SCORE) } pictureUrl } } }
       ... on SquadStep { acknowledged squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
         user { slug nickname } taskAppearances { index bonus ${live ? LIVE_FIELDS : ""}
-          anyPlayer { slug displayName gameplayTierStars(gameMode: SET) } pictureUrl } } } } } } } } }`;
+          anyPlayer { slug displayName gameplayTierStars(gameMode: SET) averageScore(type: LAST_TEN_PLAYED_SO5_AVERAGE_SCORE) } pictureUrl } } } } } } } } }`;
     const d = (await gqlLive(q(true), q(false), "Squad")).currentUser;
     const st = d?.setBoard?.myCurrentStep;
     if (!st) return null;
     const lineups = (st.squadLeaderboardLineups || []).map((e) => e.lineup).filter((l) => l?.taskAppearances?.length)
       .map((l) => ({ user: l.user?.nickname || "?", mine: l.user?.slug === d.slug,
         players: [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({ slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName,
-          bonus: a.bonus ?? 1, stars: a.anyPlayer?.gameplayTierStars, picture: a.pictureUrl || null, live: parseLive(a) })) }));
+          bonus: a.bonus ?? 1, stars: a.anyPlayer?.gameplayTierStars, avg10: a.anyPlayer?.averageScore ?? null, picture: a.pictureUrl || null, live: parseLive(a) })) }));
     return { title: d.setBoard.title || "Squad", target: st.target, level: st.level, state: st.state, acknowledged: st.acknowledged ?? null, lineups,
       stepId: st.id, myLineupId: (st.myLineups || []).find((l) => l?.id)?.id || null, me: d.nickname || "You",
       mySub: (() => {
@@ -752,7 +752,7 @@ async function fetchSquad() {
         if (!l) return null;
         const players = [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({
           slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, stars: a.anyPlayer?.gameplayTierStars,
-          bonus: a.bonus ?? 1, picture: a.pictureUrl || null, live: parseLive(a) }));
+          bonus: a.bonus ?? 1, avg10: a.anyPlayer?.averageScore ?? null, picture: a.pictureUrl || null, live: parseLive(a) }));
         players.live = !!l.hasLiveGames;
         return players;
       })(),
@@ -1257,7 +1257,8 @@ async function run(startPage, existingWv) {
     };
     const mateCards = (players) => (players || []).map((pl) => {
       const t = remixT(bySlugT.get(pl.slug));
-      return t ? { ...t, name: pl.name, stars: pl.stars ?? null, bonus: pl.bonus, picture: pl.picture, lv: pl.live }
+      // the teammate's own card: his bonus and his last 10 as Sorare reports them in that lineup
+      return t ? { ...t, name: pl.name, stars: pl.stars ?? null, bonus: pl.bonus, avg10: pl.avg10 ?? t.avg10 ?? null, picture: pl.picture, lv: pl.live }
         : { player_slug: pl.slug, name: pl.name, stars: pl.stars ?? null, bonus: pl.bonus, picture: pl.picture, lv: pl.live, missing: true };
     });
     const mateRow = (o, k, num, top = false, suffix = "") => {
