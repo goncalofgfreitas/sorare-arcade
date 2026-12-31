@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.1606";
+const SCRIPT_VERSION = "20261231.1625";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -569,13 +569,11 @@ function formNote(t, slug, mm, proj, avg10, players) {
   return { note, why };
 }
 
-// ---------- Profile page (right-most): your packs, best lineup, pack odds and a fairness check ----------
+// ---------- Profile page (right-most): your packs, collection and best lineup ----------
 // Loaded only when you swipe to it, so the main run stays as fast. Everything comes from Sorare's API with
 // your login; nothing leaves the phone.
 const pesc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const TIER_STARS = { DNP: 1, DNP_PLUS: 1.5, ROSTER: 2, ROSTER_PLUS: 2.5, IMPACT: 3, IMPACT_PLUS: 3.5, STAR: 4, STAR_PLUS: 4.5, GOAT: 5 };
-const ODDS_FIELDS = `playerOdds { probabilityBasisPoint player { slug displayName } } gameplayTier probabilityBasisPoint`;
-const slotsQuery = (n) => Array.from({ length: n }, (_, i) => `s${i}: slotGameplayTierOdds(slotIndex: ${i}) { ${ODDS_FIELDS} }`).join(" ");
 
 async function pagedNodes(q, path, maxPages) {
   const out = [];
@@ -594,168 +592,47 @@ async function pagedNodes(q, path, maxPages) {
 async function fetchProfile() {
   const res = { errors: [] };
   const step = async (name, fn) => { try { return await fn(); } catch (e) { res.errors.push(`${name}: ${e.message}`); console.log(`Profile ${name}: ${e.message}`); return null; } };
-  const [me, packs, gems, offered] = await Promise.all([
+  const [me, packs] = await Promise.all([
     step("profile", async () => (await gql(`query { currentUser { nickname pictureUrl
-      setManagerProfileStats(sport: NBA) { label ... on BestScoreManagerProfileStat { taskLineup { score
-        taskAppearances { score bonus anyPlayer { slug displayName } card { pictureUrl gameplayTierStars } } } } } } }`)).currentUser),
+      setManagerProfileStats(sport: NBA) { label
+        ... on CollectionCompletionManagerProfileStat { percentage }
+        ... on BestScoreManagerProfileStat { taskLineup { score
+          taskAppearances { score bonus anyPlayer { slug displayName } card { pictureUrl gameplayTierStars } } } } } } }`)).currentUser),
     step("packs", () => pagedNodes(`query P($after: String) { currentUser { packs(sport: NBA, first: 50, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { id buyingDate claimed
-        cardPack { slug title cardsCount packBoostedFrom { slug title } }
-        cards { slug pictureUrl gameplayTier gameplayTierStars rarityTyped anyPlayer { slug displayName } } } } } }`,
+      pageInfo { hasNextPage endCursor } nodes { id claimed
+        cards { pictureUrl gameplayTier gameplayTierStars anyPlayer { slug displayName } } } } } }`,
       (d) => d.currentUser?.packs, 60)),
-    step("gems", () => pagedNodes(`query G($after: String) { currentUser { commonGemHistoryTransactions(first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { amount createdAt label } } } }`, (d) => d.currentUser?.commonGemHistoryTransactions, 40)),
-    step("packs on sale", async () => (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep {
-      ... on CareerStep { cardPacks { slug title cardsCount price currency
-        boostedPackOdds { probabilityBasisPoint cardPack { slug title } } ${slotsQuery(5)} } } } } } }`))
-      .currentUser?.setBoard?.myCurrentStep?.cardPacks || []),
   ]);
-  Object.assign(res, { me, packs: packs || [], gems: gems || [], offered: offered || [] });
-  // odds for every pack type you've opened (as published now): one pack of each type, read by id
-  const types = new Map();
-  for (const pk of res.packs) if (pk.cardPack?.slug && !types.has(pk.cardPack.slug)) types.set(pk.cardPack.slug, pk);
-  const odds = new Map();
-  for (const op of res.offered) odds.set(op.slug, op);
-  const need = [...types.entries()].filter(([slug]) => !odds.has(slug));
-  await Promise.all(need.map(([slug, pk]) => step(`odds ${slug}`, async () => {
-    const n = Math.min(pk.cardPack.cardsCount || 5, 8);
-    const d = await gql(`query O($id: ID!) { node(id: $id) { ... on Pack { cardPack { slug cardsCount ${slotsQuery(n)} } } } }`, { id: pk.id });
-    if (d?.node?.cardPack) odds.set(slug, d.node.cardPack);
-  })));
-  res.odds = odds;
-  return res;
+  return Object.assign(res, { me, packs: packs || [] });
 }
 
-// chance of at least / at most k with a Poisson mean m (for "pulled more/less often than the odds say")
-function poissonTail(k, m, upper) {
-  if (m <= 0) return upper ? (k > 0 ? 0 : 1) : 1;
-  let term = Math.exp(-m), cdf = 0;
-  for (let i = 0; i < k; i++) { cdf += term; term *= m / (i + 1); }
-  return upper ? Math.max(0, 1 - cdf) : Math.min(1, cdf + term);
-}
-
-function profileAnalysis(P) {
+function profileHtml(P) {
+  const me = P.me || {};
   const opened = P.packs.filter((pk) => pk.claimed !== false);
-  const cards = opened.flatMap((pk) => pk.cards.map((c) => ({ ...c, pack: pk })));
-  // most pulled players
+  // most pulled players, by how many times each came out of your packs
   const byPlayer = new Map();
-  for (const c of cards) {
+  for (const c of opened.flatMap((pk) => pk.cards)) {
     const k = c.anyPlayer?.slug; if (!k) continue;
-    const e = byPlayer.get(k) || { slug: k, name: c.anyPlayer.displayName, n: 0, picture: c.pictureUrl, stars: c.gameplayTierStars ?? TIER_STARS[c.gameplayTier] };
+    const e = byPlayer.get(k) || { name: c.anyPlayer.displayName, n: 0, picture: c.pictureUrl, stars: c.gameplayTierStars ?? TIER_STARS[c.gameplayTier] };
     e.n++; if (c.pictureUrl) e.picture = c.pictureUrl;
     byPlayer.set(k, e);
   }
   const top = [...byPlayer.values()].sort((a, b) => b.n - a.n).slice(0, 5);
-  // expected pulls from the published odds, pack by pack (current odds for that pack type)
-  const exp = new Map(), tierExp = new Map(), tierObs = new Map();
-  let checked = 0, checkedCards = 0;
-  for (const pk of opened) {
-    const o = P.odds.get(pk.cardPack?.slug);
-    if (!o) continue;
-    checked++;
-    checkedCards += pk.cards.length;
-    for (const c of pk.cards) { const t = c.gameplayTierStars ?? TIER_STARS[c.gameplayTier]; if (t != null) tierObs.set(t, (tierObs.get(t) || 0) + 1); }
-    for (let i = 0; i < pk.cards.length; i++) {
-      for (const tier of o[`s${i}`] || []) {
-        const st = TIER_STARS[tier.gameplayTier];
-        tierExp.set(st, (tierExp.get(st) || 0) + tier.probabilityBasisPoint / 10000);
-        for (const po of tier.playerOdds || []) {
-          const k = po.player?.slug; if (!k) continue;
-          const e = exp.get(k) || { name: po.player.displayName, stars: st, m: 0 };
-          e.m += po.probabilityBasisPoint / 10000;
-          exp.set(k, e);
-        }
-      }
-    }
-  }
-  const players = [...exp.entries()].map(([slug, e]) => {
-    const obs = (() => { let n = 0; for (const pk of opened) if (P.odds.get(pk.cardPack?.slug)) for (const c of pk.cards) if (c.anyPlayer?.slug === slug) n++; return n; })();
-    return { slug, ...e, obs, pOver: poissonTail(obs, e.m, true), pUnder: poissonTail(obs, e.m, false) };
-  });
-  const nTests = Math.max(1, players.length);
-  const over = players.filter((r) => r.obs >= 3 && r.obs > r.m * 2 && r.pOver * nTests < 0.05).sort((a, b) => a.pOver - b.pOver).slice(0, 5);
-  const never = players.filter((r) => r.obs === 0 && r.m >= 3 && r.pUnder * nTests < 0.05).sort((a, b) => b.m - a.m).slice(0, 5);
-  // boosted packs: how often a basic pack came out boosted, against the advertised chance
-  const boost = [];
-  for (const op of P.offered) {
-    const bo = op.boostedPackOdds || [];
-    if (!bo.length) continue;
-    const slugs = new Set(bo.map((b) => b.cardPack?.slug));
-    const fam = opened.filter((pk) => pk.cardPack?.slug === op.slug || slugs.has(pk.cardPack?.slug));
-    if (!fam.length) continue;
-    const got = fam.filter((pk) => slugs.has(pk.cardPack?.slug)).length;
-    const adv = bo.reduce((a, b) => a + b.probabilityBasisPoint, 0) / 10000;
-    boost.push({ title: op.title, n: fam.length, got, adv, p: poissonTail(got, fam.length * adv, got >= fam.length * adv) });
-  }
-  // after spending gems: packs bought when you'd spent more gems in the previous 24 h, against the rest
-  let gemTest = null;
-  const spends = P.gems.filter((g) => g.amount < 0).map((g) => ({ t: Date.parse(g.createdAt), a: -g.amount }));
-  if (spends.length && checked) {
-    const rows = opened.filter((pk) => P.odds.get(pk.cardPack?.slug)).map((pk) => {
-      const t = Date.parse(pk.buyingDate);
-      const spent = spends.reduce((a, s) => a + (s.t < t && s.t > t - 86400e3 ? s.a : 0), 0);
-      const good = pk.cards.filter((c) => (c.gameplayTierStars ?? TIER_STARS[c.gameplayTier] ?? 0) >= 3).length;
-      return { spent, good, n: pk.cards.length };
-    }).sort((a, b) => a.spent - b.spent);
-    if (rows.length >= 20) {
-      const half = Math.floor(rows.length / 2), lo = rows.slice(0, half), hi = rows.slice(half);
-      const share = (r) => r.reduce((a, x) => a + x.good, 0) / Math.max(1, r.reduce((a, x) => a + x.n, 0));
-      const nLo = lo.reduce((a, x) => a + x.n, 0), nHi = hi.reduce((a, x) => a + x.n, 0);
-      const pLo = share(lo), pHi = share(hi), pAll = (pLo * nLo + pHi * nHi) / (nLo + nHi);
-      const z = (pHi - pLo) / Math.sqrt(pAll * (1 - pAll) * (1 / nLo + 1 / nHi) || 1);
-      gemTest = { pLo, pHi, z, nLo: lo.length, nHi: hi.length, gemsLo: lo.at(-1)?.spent ?? 0 };
-    }
-  }
-  return { opened, cards, top, players, over, never, boost, gemTest, checked, checkedCards, tierExp, tierObs };
-}
-
-function profileHtml(P) {
-  const A = profileAnalysis(P);
-  const me = P.me || {};
+  const stats = me.setManagerProfileStats || [];
+  const done = stats.find((x) => typeof x.percentage === "number");
   const box = (inner) => `<div class="pbox">${inner}</div>`;
   let h = `<div class="phead" style="justify-content:center">${me.pictureUrl ? `<img class="pcard" style="width:64px;border-radius:50%" src="${pesc(me.pictureUrl)}" alt="">` : ""}
     <div><div class="ptitle">${pesc(me.nickname || "You")}</div><div class="psub">NBA · Sorare profile</div></div></div>`;
-  h += box(`<div class="pgrid c3">${[[A.opened.length, "packs opened"], [A.cards.length, "cards pulled"], [new Set(A.cards.map((c) => c.anyPlayer?.slug)).size, "different players"]]
-    .map(([n, l]) => `<div><div class="n">${n}</div><div class="l">${l}</div></div>`).join("")}</div>`);
-  if (A.top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players</div><div class="row sm">${A.top.map((t) => {
-    const e = A.players.find((r) => r.slug === t.slug);
-    return `<div class="card"><div class="cimg">${t.picture ? `<img src="${pesc(t.picture)}" alt="">` : `<div class="noimg">${pesc(t.name)}</div>`}</div>
-      <div class="badge"><div class="top">${t.stars ?? ""}${t.stars ? "★" : ""}</div><div class="mid">${t.n}×</div>
-      <div class="range">${e ? `${e.m.toFixed(0)} expected` : ""}</div></div></div>`; }).join("")}</div>`);
-  const bs = (me.setManagerProfileStats || []).find((x) => x.taskLineup);
+  h += box(`<div class="pgrid c2" style="text-align:center">
+    <div><div class="n">${opened.length}</div><div class="l">packs opened</div></div>
+    <div><div class="n">${done ? `${Math.round(done.percentage * 100)}%` : "–"}</div><div class="l">collection completed</div></div></div>`);
+  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players</div><div class="row sm">${top.map((t) =>
+    `<div class="card"><div class="cimg">${t.picture ? `<img src="${pesc(t.picture)}" alt="">` : `<div class="noimg">${pesc(t.name)}</div>`}</div>
+      <div class="badge"><div class="top">${t.stars ? `${t.stars}★` : ""}</div><div class="mid">${t.n}×</div></div></div>`).join("")}</div>`);
+  const bs = stats.find((x) => x.taskLineup);
   if (bs) h += box(`<div class="prow"><span>${pesc(bs.label || "Best lineup")}</span><b>${Math.round(bs.taskLineup.score)} pts</b></div>
     <div class="row sm">${bs.taskLineup.taskAppearances.map((a) => `<div class="card"><div class="cimg">${a.card?.pictureUrl ? `<img src="${pesc(a.card.pictureUrl)}" alt="">` : `<div class="noimg">${pesc(a.anyPlayer?.displayName || "")}</div>`}</div>
       <div class="badge"><div class="mid">${a.score != null ? Math.round(a.score) : "–"}</div></div></div>`).join("")}</div>`);
-  // odds now, for the packs on sale at your step
-  for (const op of P.offered) {
-    const tiers = new Map();
-    for (let i = 0; i < (op.cardsCount || 5); i++) for (const t of op[`s${i}`] || []) {
-      const st = TIER_STARS[t.gameplayTier]; tiers.set(st, (tiers.get(st) || 0) + t.probabilityBasisPoint / 10000 / (op.cardsCount || 5));
-    }
-    const bo = (op.boostedPackOdds || []).map((b) => `${pesc(b.cardPack?.title || "boosted")} ${(b.probabilityBasisPoint / 100).toFixed(2)}%`).join(" · ");
-    h += box(`<div class="pl" style="margin-bottom:6px">Odds now, per card: ${pesc(op.title)} (${op.cardsCount} cards, ${op.price} ${op.currency === "COMMON_GEM" ? "gems" : "essence"})</div>
-      <div class="pgrid c3">${[...tiers.entries()].sort((a, b) => b[0] - a[0]).map(([st, p]) => `<div><div class="n" style="font-size:18px">${p >= 0.1 ? (p * 100).toFixed(0) : (p * 100).toFixed(1)}%</div><div class="l">${st}★</div></div>`).join("")}</div>
-      ${bo ? `<div class="pl" style="margin-top:6px">Chance it comes out boosted: ${bo}</div>` : ""}`);
-  }
-  // fairness check
-  const lines = [];
-  if (!A.checked) lines.push("Not enough to check: Sorare didn't give the odds for the packs you opened.");
-  else {
-    lines.push(`Checked ${A.checked} packs (${A.checkedCards} cards) against the odds Sorare publishes now for each pack type.`);
-    const tierRows = [...A.tierExp.entries()].sort((a, b) => b[0] - a[0]).map(([st, e]) => {
-      const o = A.tierObs.get(st) || 0;
-      return `${st}★: ${o} pulled, odds say ${e.toFixed(0)}`;
-    });
-    lines.push(`By stars: ${tierRows.join(" · ")}`);
-    lines.push(A.over.length ? `Pulled far more than the odds say: ${A.over.map((r) => `${pesc(r.name)} ${r.obs}× (odds say ${r.m.toFixed(1)})`).join(", ")}`
-      : "No player came out far more often than the odds allow.");
-    lines.push(A.never.length ? `Never pulled though the odds say they should have been: ${A.never.map((r) => `${pesc(r.name)} (${r.m.toFixed(1)} expected)`).join(", ")}`
-      : "No player is missing beyond what chance explains.");
-    for (const b of A.boost) lines.push(`${pesc(b.title)}: boosted ${b.got} of ${b.n} times, advertised ${(b.adv * 100).toFixed(1)}% (${(b.got / b.n * 100).toFixed(1)}%)${b.p < 0.01 ? " · unlikely by chance" : " · within chance"}`);
-    if (A.gemTest) lines.push(`After spending gems (over ${A.gemTest.gemsLo} in the previous 24 h): ${(A.gemTest.pHi * 100).toFixed(1)}% of cards were 3★+, against ${(A.gemTest.pLo * 100).toFixed(1)}% otherwise${Math.abs(A.gemTest.z) > 2.6 ? " · unlikely by chance" : " · within chance"}`);
-  }
-  h += box(`<div class="pl" style="margin-bottom:6px">Are the packs as random as advertised?</div>${lines.map((l) => `<div class="pwhy" style="margin-top:5px">${l}</div>`).join("")}
-    <div class="pl" style="margin-top:8px;font-size:11px">"Far more" and "unlikely by chance" mean less than a 5% chance of happening by luck, after allowing for checking hundreds of players at once. Odds are today's; if Sorare changed them since, older packs are checked against the new ones.</div>`);
   if (P.errors.length) h += `<div class="crit" style="font-size:11px">Couldn't read: ${pesc(P.errors.join(" · ")).slice(0, 300)}</div>`;
   return h;
 }
