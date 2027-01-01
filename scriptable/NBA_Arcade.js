@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20270101.0404";
+const SCRIPT_VERSION = "20270101.1614";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -591,6 +591,88 @@ async function pagedNodes(q, path, maxPages) {
 
 const CARD_FIELDS = `slug pictureUrl gameplayTier gameplayTierStars anyPlayer { slug displayName }`;
 
+// ---------- Pack check: would the bundle's packs finish your collection milestones? ----------
+// Milestones: the Arcade board's collection tasks (progress / target, which players or teams count).
+// Pack: the set's Platinum pack (Sorare's per-player draw odds for each slot). Simulated PACK_N packs at a time.
+const PACK_N = 10, PACK_SIMS = 4000;
+const REWARD_FIELDS = `__typename ... on InGameCurrencyRewardConfig { amount currency } ... on CoinRewardConfig { amount currency }
+  ... on MonetaryRewardConfig { amount { eurCents } } ... on CardPacksRewardConfig { cardPack { title } }
+  ... on CardShardRewardConfig { quantity } ... on CardRewardConfig { quality rarity }`;
+const TASK_FIELDS = `__typename
+  ... on CardsCountTargetTask { id title description progress target completedAt players { slug } specifiedTeams { slug name } rewardConfigs { ${REWARD_FIELDS} }
+    relatedPackConfigs { slug title quality cardsCount } }
+  ... on CompleteCollectionsCountTargetTask { id title description progress target completedAt rewardConfigs { ${REWARD_FIELDS} } }
+  ... on CardsCountTask { id description progress completedAt rewardConfigs { ${REWARD_FIELDS} } }`;
+async function fetchPackCheck(ownedSlugs) {
+  const r = { errors: [] };
+  const step = async (name, fn) => { try { return await fn(); } catch (e) { r.errors.push(`${name}: ${e.message.slice(0, 160)}`); return null; } };
+  const [tasksData, stepPacks] = await Promise.all([
+    step("milestones", async () => (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCollectionTasks { ${TASK_FIELDS} } } } }`)).currentUser?.setBoard?.myCollectionTasks || []),
+    step("packs on sale", async () => (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep {
+      ... on CareerStep { cardPacks { slug title quality cardsCount } } } } } }`)).currentUser?.setBoard?.myCurrentStep?.cardPacks || []),
+  ]);
+  r.tasks = (tasksData || []).filter((t) => t?.id);
+  const packs = [...(stepPacks || []), ...r.tasks.flatMap((t) => t.relatedPackConfigs || [])];
+  const pk = packs.find((x) => x?.quality === "PLATINUM") || packs.find((x) => /platinum/i.test(x?.title || ""));
+  r.packsSeen = [...new Set(packs.map((x) => x?.title).filter(Boolean))];
+  if (!pk) return r;
+  r.pack = { slug: pk.slug, title: pk.title, cardsCount: pk.cardsCount || 5 };
+  const slotsQ = Array.from({ length: r.pack.cardsCount }, (_, i) => `s${i}: slotGameplayTierOdds(slotIndex: ${i}) { probabilityBasisPoint
+    playerOdds { probabilityBasisPoint player { slug displayName } team { slug } } }`).join("\n");
+  const od = await step("pack odds", async () => (await gql(`query O($s: String!) { market { cardPack(slug: $s) { ${slotsQ} } } }`, { s: pk.slug })).market?.cardPack);
+  if (!od) return r;
+  // each slot: players and their draw chance (basis points -> share; the rest of the slot is "nobody new to count")
+  r.slots = Array.from({ length: r.pack.cardsCount }, (_, i) => {
+    const m = new Map();
+    for (const tier of od[`s${i}`] || []) for (const po of tier.playerOdds || []) {
+      const slug = po.player?.slug; if (!slug) continue;
+      const cur = m.get(slug) || { slug, name: po.player.displayName, team: po.team?.slug, p: 0 };
+      cur.p += (po.probabilityBasisPoint || 0) / 10000;
+      m.set(slug, cur);
+    }
+    return [...m.values()];
+  });
+  // which players move each milestone: its players, else its teams' players, else any new player of the set
+  const inPack = new Map(r.slots.flat().map((x) => [x.slug, x]));
+  r.results = [];
+  for (const t of r.tasks) {
+    if (t.completedAt || t.target == null || t.progress >= t.target) continue;
+    const teams = new Set((t.specifiedTeams || []).map((x) => x.slug));
+    const listed = new Set((t.players || []).map((x) => x.slug));
+    const counts = (slug) => !ownedSlugs.has(slug) && (listed.size ? listed.has(slug) : teams.size ? teams.has(inPack.get(slug)?.team) : true);
+    const need = t.target - t.progress;
+    const cum = r.slots.map((sl) => { const e = sl.filter((x) => counts(x.slug)); let c = 0; return e.map((x) => ({ slug: x.slug, c: (c += x.p) })); });
+    let hit = 0, newSum = 0;
+    for (let k = 0; k < PACK_SIMS; k++) {
+      const got = new Set();
+      for (let n = 0; n < PACK_N; n++) for (const sl of cum) {
+        const u = Math.random();
+        if (!sl.length || u >= sl[sl.length - 1].c) continue;
+        let lo = 0, hi = sl.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (sl[mid].c > u) hi = mid; else lo = mid + 1; }
+        got.add(sl[lo].slug);
+      }
+      newSum += got.size;
+      if (got.size >= need) hit++;
+    }
+    const eligible = new Set(cum.flat().map((x) => x.slug)).size;
+    r.results.push({ title: t.title || t.description || "Milestone", progress: t.progress, target: t.target, need,
+      chance: hit / PACK_SIMS, expNew: newSum / PACK_SIMS, eligible, rewards: t.rewardConfigs || [],
+      basis: listed.size ? "its players" : teams.size ? "its teams" : "any player you don't own" });
+  }
+  r.results.sort((a, b) => b.chance - a.chance || a.need - b.need);
+  return r;
+}
+function rewardText(rc) {
+  return (rc || []).map((x) => x.__typename === "InGameCurrencyRewardConfig" || x.__typename === "CoinRewardConfig"
+    ? `${x.amount} ${String(x.currency || "").toLowerCase().replace(/_/g, " ")}`
+    : x.__typename === "MonetaryRewardConfig" && x.amount?.eurCents != null ? `€${(x.amount.eurCents / 100).toFixed(0)}`
+    : x.__typename === "CardPacksRewardConfig" ? (x.cardPack?.title || "pack")
+    : x.__typename === "CardShardRewardConfig" ? `${x.quantity} essence`
+    : x.__typename === "CardRewardConfig" ? `${String(x.quality || x.rarity || "").toLowerCase()} card`
+    : x.__typename.replace("RewardConfig", "")).join(" + ") || "–";
+}
+
 async function fetchProfile() {
   const res = { errors: [] };
   const step = async (name, fn) => { try { return await fn(); } catch (e) { res.errors.push(`${name}: ${e.message}`); console.log(`Profile ${name}: ${e.message}`); return null; } };
@@ -626,7 +708,9 @@ async function fetchProfile() {
     cardShardsHistoryTransactions(rarity: common, sport: NBA, filterBy: CREDIT, first: 100, after: $after) {
       pageInfo { hasNextPage endCursor } nodes { __typename date label description totalQuantity quantityByFlavour { count displayName slug } } } } }`,
     (d) => d.currentUser?.cardShardsHistoryTransactions, 60)) || [];
-  return Object.assign(res, { me, packs: packs || [], bundles: bundles || [], pulled: pulled || [], revealed: [rev0, rev1].filter(Boolean), essence, season });
+  const owned = await step("your cards", async () => new Set((await fetchCards()).map((c) => c?.anyPlayer?.slug).filter(Boolean)));
+  const packCheck = await step("pack check", () => fetchPackCheck(owned || new Set()));
+  return Object.assign(res, { me, packs: packs || [], bundles: bundles || [], pulled: pulled || [], revealed: [rev0, rev1].filter(Boolean), essence, season, packCheck });
 }
 
 function profileHtml(P) {
@@ -690,6 +774,21 @@ function profileHtml(P) {
   if (bs) h += box(`<div class="prow"><span>${pesc(bs.label || "Best lineup")}</span><b>${Math.round(bs.taskLineup.score)} pts</b></div>
     <div class="row sm">${bs.taskLineup.taskAppearances.map((a) => `<div class="card"><div class="cimg">${a.card?.pictureUrl ? `<img src="${pesc(a.card.pictureUrl)}" alt="">` : `<div class="noimg">${pesc(a.anyPlayer?.displayName || "")}</div>`}</div>
       <div class="badge"><div class="mid">${a.score != null ? Math.round(a.score) : "–"}</div></div></div>`).join("")}</div>`);
+  const pc = P.packCheck;
+  if (pc) {
+    const pct = (x) => `${Math.round(x * 100)}%`;
+    h += `<div class="box"><div class="pl" style="margin-bottom:6px">Pack check: ${PACK_N} × ${pesc(pc.pack?.title || "Platinum pack")}</div>`;
+    if (!pc.pack) h += `<div class="pl">No Platinum pack found on sale${pc.packsSeen?.length ? ` (seen: ${pesc(pc.packsSeen.join(", "))})` : ""}</div>`;
+    else if (!pc.results?.length) h += `<div class="pl">${pc.tasks?.length ? "All your collection milestones are done, or none can move with new cards" : "No collection milestones found"}</div>`;
+    else h += pc.results.slice(0, 10).map((x) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid rgba(255,255,255,.08)">
+        <div style="min-width:0"><div style="font-size:13px;font-weight:700">${pesc(x.title)}</div>
+          <div class="pl">${x.progress}/${x.target} · needs ${x.need} new · reward ${pesc(rewardText(x.rewards))}</div>
+          <div class="pl">expect ${x.expNew.toFixed(1)} new from the packs (counting ${pesc(x.basis)}; ${x.eligible} in the pack)</div></div>
+        <div style="font-size:20px;font-weight:800;color:${x.chance >= 0.5 ? "#7CFC9A" : x.chance >= 0.15 ? "#ffd54a" : "#ff8a8a"}">${pct(x.chance)}</div></div>`).join("") +
+      `<div class="pl" style="margin-top:6px;font-size:11px">Chance the ${PACK_N} packs alone finish each milestone, from Sorare's per-player odds; a player counts once, only if you don't own him now.</div>`;
+    if (pc.errors?.length) h += `<div class="pl" style="font-size:11px;color:#ffb84a">${pesc(pc.errors.join(" · ")).slice(0, 240)}</div>`;
+    h += `</div>`;
+  }
   if (P.errors.length) h += `<div class="crit" style="font-size:11px">Couldn't read: ${pesc(P.errors.join(" · ")).slice(0, 300)}</div>`;
   return h;
 }
