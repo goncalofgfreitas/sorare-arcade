@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.0928";
+const SCRIPT_VERSION = "20270101.0935";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -224,8 +224,18 @@ async function fetchSubmitted() {
 }
 
 // the same Sorare call submits an Arcade lineup (career step) or a Team lineup (squad step)
+// the slots in Sorare's order: goalkeeper, defender, midfielder, forward, then the extra outfield player
+function slotOrdered(players) {
+  const left = [...players], out = [];
+  for (const pos of POS_ORDER) {
+    const k = left.findIndex((p) => (p.pos || p.position) === pos);
+    if (k >= 0) out.push(left.splice(k, 1)[0]);
+  }
+  return [...out, ...left];
+}
 async function submitStepLineup(stepId, lineupId, players) {
   if (!stepId) throw new Error("no step found");
+  players = slotOrdered(players);
   const plain = (id) => String(id).split(":").pop();
   const games = players.map((p) => p.game_id || null);
   if (players.some((p) => !p.card_slug)) throw new Error("card ids missing");
@@ -233,7 +243,8 @@ async function submitStepLineup(stepId, lineupId, players) {
     errors { message } lineup { ... on TaskLineupInterface { id taskAppearances { anyPlayer { slug } } } } } }`;
   const want = players.map((p) => p.player_slug).sort().join(",");
   let lastErr = "";
-  for (const sid of [...new Set([stepId, plain(stepId)])]) for (const gv of ["plain", "full", "none"]) {
+  const errs = [];
+  for (const sid of [...new Set([stepId, plain(stepId)])]) for (const gv of ["full", "none", "plain"]) {
     const appearances = players.map((p, i) => {
       const a = { index: i, cardSlug: p.card_slug };
       if (gv !== "none" && games[i]) a.gameId = gv === "plain" ? plain(games[i]) : games[i];
@@ -243,13 +254,20 @@ async function submitStepLineup(stepId, lineupId, players) {
     if (lineupId) input.lineupId = lineupId;
     try {
       const r = (await gql(m, { input })).upsertStepLineup;
-      if (r?.errors?.length) { lastErr = r.errors.map((e) => e.message).join("; "); continue; }
+      if (r?.errors?.length) { errs.push(r.errors.map((e) => e.message).join("; ")); continue; }
       const got = (r?.lineup?.taskAppearances || []).map((a) => a.anyPlayer?.slug).sort().join(",");
       if (got === want) return r.lineup.id;
-      lastErr = "Sorare didn't confirm the lineup";
-    } catch (e) { lastErr = e.message; }
+      errs.push("Sorare didn't confirm the lineup");
+    } catch (e) {
+      let msg = e.message;
+      try { msg = JSON.parse(e.message).map((x) => x.message).join("; "); } catch (_) {}
+      errs.push(msg);
+    }
   }
-  throw new Error(lastErr || "lineup refused");
+  console.log("Lineup refused:\n" + errs.join("\n"));
+  // the first answer (full ids) says most; "Invalid ID" ones come from the shortened ids
+  const best = errs.find((x) => !/invalid id/i.test(x)) || errs[0];
+  throw new Error(best || "lineup refused");
 }
 
 // ---------- Daily pick (Sorare: DecisivePlayerPickerTask) ----------
@@ -699,7 +717,7 @@ async function run(startPage, existingWv) {
   const myTeamStarted = myTeamRows.some((r) => (!r.missing && r.started) || (r.lv && r.lv.state !== "pre")) || !!squad?.mySub?.live;
   const plan = squad && !squadClaim && !squad.retryNote && squad.play !== false && (myTeamStarted || pool.length >= TEAM_SIZE)
     ? teamPlan(pool, squad, bySlug, myTeamStarted ? myTeamRows : null) : null;
-  const teamCards = myTeamStarted ? myTeamRows : plan?.best?.team ? plan.best.team.map((i) => pool[i]) : [];
+  const teamCards = slotOrdered(myTeamStarted ? myTeamRows : plan?.best?.team ? plan.best.team.map((i) => pool[i]) : []);
   const arcKey = (rows) => rows.map((r) => `${r.player_slug || r.slug}@${Math.round((r.bonus || 1) * 100)}`).sort().join(",");
   const teamSame = !!squad?.mySub && !!plan?.best?.team && arcKey(squad.mySub) === arcKey(teamCards);
   const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
@@ -962,7 +980,7 @@ async function run(startPage, existingWv) {
     .inj { font-size:11px; color:#ffb84a; margin-top:2px; } .tip { font-size:11px; color:#8fab9f; white-space:nowrap; }
     .warn { color:#ffb84a; text-align:center; font-size:13px; margin:6px 0; } .foot { color:#8fab9f; font-size:10px; text-align:center; margin-top:4px; }
     .pages { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; margin:0 -10px; scrollbar-width:none; } .pages::-webkit-scrollbar { display:none; }
-    .page { flex:0 0 100%; scroll-snap-align:start; padding:0 10px; box-sizing:border-box; }
+    .page { flex:0 0 100%; min-width:0; max-width:100%; overflow-x:hidden; scroll-snap-align:start; padding:0 10px; box-sizing:border-box; }
     .dots { position:fixed; bottom:10px; left:0; right:0; text-align:center; font-size:9px; letter-spacing:6px; color:#8fab9f; } .dots b { color:#fff; }
     .pick { width:min(56vw, 220px, calc((100vh - 330px) * 0.62)); margin:10px auto 0; cursor:pointer; }
     .pstats { display:flex; justify-content:center; gap:22px; margin-top:12px; } .pstats .n { font-size:30px; font-weight:800; line-height:1; text-align:center; }
@@ -976,7 +994,7 @@ async function run(startPage, existingWv) {
     .mate-team { display:none; margin:2px 0 8px; } .mate-team.open { display:block; }
     .call { text-align:center; margin:2px auto 4px; font-size:14px; font-weight:800; padding:4px 12px; border-radius:14px; width:max-content; }
     .call.play { background:rgba(124,252,154,.18); color:#7CFC9A; } .call.skip { background:rgba(255,138,138,.18); color:#ff8a8a; }
-    .swap { display:block; width:max-content; margin:10px auto 0; padding:9px 18px; border-radius:20px; background:#7CFC9A; color:#071c14; font-weight:800; font-size:15px; text-decoration:none; text-shadow:none; }
+    .swap { display:block; width:max-content; max-width:calc(100% - 24px); box-sizing:border-box; text-align:center; white-space:normal; overflow-wrap:anywhere; margin:10px auto 0; padding:9px 18px; border-radius:20px; background:#7CFC9A; color:#071c14; font-weight:800; font-size:15px; text-decoration:none; text-shadow:none; }
     .swap.busy { background:#cfe8dc; } .swap.err { background:#ff8a8a; }
     .crit { text-align:center; font-size:13px; color:#cfe8dc; margin-top:10px; }
     .seg { display:flex; gap:6px; justify-content:center; margin:8px auto 2px; position:relative; z-index:3; }
@@ -1098,7 +1116,7 @@ async function run(startPage, existingWv) {
               const c = document.getElementById("curarc${k}"); if (c) c.textContent = "This is your current lineup ✓";
               ${others.map((o) => `{ const e = document.getElementById("curarc${o.key}"); if (e) e.textContent = ${JSON.stringify(arcKey(o.sugg) === arcKey(v.sugg) ? "This is your current lineup ✓" : "Your current lineup is different")}; }`).join("\n")}
               return 1; })()`).catch(() => {});
-          } catch (e) { await setBtn(`arcsub${k}`, `Couldn't submit: ${e.message}`.slice(0, 80), "err"); submittingArc = false; }
+          } catch (e) { await setBtn(`arcsub${k}`, `Couldn't submit: ${e.message}`.slice(0, 140), "err"); submittingArc = false; }
         })();
       }
       return false;
@@ -1114,7 +1132,7 @@ async function run(startPage, existingWv) {
               const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓";
               const m = document.getElementById("tmates"), a = document.getElementById("tmatesAfter"); if (m && a) { m.innerHTML = a.innerHTML; a.remove(); }
               return 1; })()`).catch(() => {});
-          } catch (e) { await setBtn("teamsub", `Couldn't submit: ${e.message}`.slice(0, 80), "err"); submittingTeam = false; }
+          } catch (e) { await setBtn("teamsub", `Couldn't submit: ${e.message}`.slice(0, 140), "err"); submittingTeam = false; }
         })();
       }
       return false;
