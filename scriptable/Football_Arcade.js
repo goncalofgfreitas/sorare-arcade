@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.0935";
+const SCRIPT_VERSION = "20270101.1236";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -233,11 +233,35 @@ function slotOrdered(players) {
   }
   return [...out, ...left];
 }
+// the game each card counts in for this step, as Sorare has it (its own id, the one the lineup must name)
+async function stepGames(stepId, players) {
+  const plain = (id) => String(id).split(":").pop();
+  const q = `query E($step: String!) { ${players.map((p, i) => `c${i}: anyCard(slug: ${JSON.stringify(p.card_slug)}) {
+    eligiblePlayerGameScores(stepId: $step) { anyGame { id date } } }`).join("\n")} }`;
+  let d = null, lastErr = "";
+  for (const sid of [...new Set([stepId, plain(stepId)])]) {
+    try { d = await gql(q, { step: sid }); break; } catch (e) { lastErr = e.message; }
+  }
+  if (!d) { console.log("Eligible games not readable: " + lastErr.slice(0, 200)); return null; }
+  const now = Date.now();
+  return players.map((p, i) => {
+    const gs = (d[`c${i}`]?.eligiblePlayerGameScores || []).map((x) => x?.anyGame).filter((g) => g?.id);
+    if (!gs.length) return { none: true };
+    const mine = gs.find((g) => plain(g.id) === plain(p.game_id || ""));
+    const next = [...gs].filter((g) => !g.date || new Date(g.date).getTime() > now).sort((a, b) => new Date(a.date) - new Date(b.date))[0];
+    return { id: (mine || next || gs[0]).id };
+  });
+}
 async function submitStepLineup(stepId, lineupId, players) {
   if (!stepId) throw new Error("no step found");
   players = slotOrdered(players);
   const plain = (id) => String(id).split(":").pop();
-  const games = players.map((p) => p.game_id || null);
+  const elig = await stepGames(stepId, players);
+  if (elig) {
+    const out = players.filter((p, i) => elig[i].none).map((p) => p.name);
+    if (out.length) throw new Error(`Sorare says ${out.join(", ")} can't score in this step`);
+  }
+  const games = players.map((p, i) => elig?.[i]?.id || p.game_id || null);
   if (players.some((p) => !p.card_slug)) throw new Error("card ids missing");
   const m = `mutation M($input: upsertStepLineupInput!) { upsertStepLineup(input: $input) {
     errors { message } lineup { ... on TaskLineupInterface { id taskAppearances { anyPlayer { slug } } } } } }`;
