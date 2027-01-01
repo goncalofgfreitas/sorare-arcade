@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20270101.0401";
+const SCRIPT_VERSION = "20270101.0404";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -1363,8 +1363,13 @@ async function run(startPage, existingWv) {
   if (picker && pickChance != null) lines.push(`Daily pick chance of clearing: ${pct(pickChance)}`);
   if (picker) lines.push(`Daily pick${pickLocked ? " (your pick, game under way)" : picker.meets ? "" : " (best available, below criteria)"}: ${picker.name}${picker.proj != null ? ` · proj ${picker.proj.toFixed(1)}` : ""}${picker.avg10 != null ? ` · L10 ${picker.avg10.toFixed(1)}` : ""}${picker.edge != null ? ` · ${picker.edge >= 0 ? "+" : ""}${picker.edge.toFixed(1)}` : ""}`);
   if (warn) lines.push("⚠ " + warn);
+  const startedTxt = gamesStarted ? ` (${gamesStarted >= tonight.games ? "all" : gamesStarted} started)` : "";
+  const tmwGames = tmw ? (tmw.games || new Set(tmw.players.map((p) => [p.team, p.opp].sort().join("-"))).size) : 0;
+  const gamesTxt = (kind) => kind === "tomorrow" && tmwGames
+    ? `${tmwGames} games tomorrow, none started · ${tonight.games} tonight${startedTxt}`
+    : `${tonight.games} games tonight${startedTxt}`;
   const info = tonight.ok
-    ? `${tonight.games} games${gamesStarted ? ` (${gamesStarted} started)` : ""} · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}`
+    ? `${gamesTxt("today")} · injury report: ${liveInj ? (liveInj.reportTime ? liveInj.reportTime + " Lisbon" : "live") : "live report not available, " + tonight.injuries} · ranges ${ageMin} min old · ${((Date.now() - t0) / 1000).toFixed(1)}s · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}`
     : "";
   console.log(lines.join("\n") + "\n" + info);
   if (notes.length) console.log("Left out: " + notes.join("; "));
@@ -1625,7 +1630,7 @@ async function run(startPage, existingWv) {
       : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
     ${v.showSub ? `<a class="swap" id="arcsub${v.key || ""}" href="sorare-action://arcade${v.key ? `?v=${v.key}` : ""}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
     ${warn ? `<div class="warn">⚠ ${esc(warn)}</div>` : ""}
-    <div class="foot">${esc(info)}</div>`;
+    <div class="foot">${esc(v.kind === "tomorrow" ? info.replace(gamesTxt("today"), gamesTxt("tomorrow")) : info)}</div>`;
     const tallRow = (p) => (p.injury && p.injury !== "None") || ((!p.lv || p.lv.state === "pre") && p.tip_et);
     // teams in the lineup that haven't filed today's injury report yet: their absences aren't known
     const pendToday = !arcadeLive && liveInj?.pending?.length ? [...new Set(team.filter((p) => liveInj.pending.includes(p.team)).map((p) => p.team))] : [];
