@@ -292,6 +292,14 @@ class Booster:
         return np.column_stack([1 - p, p])
 
 
+def code(c, name):
+    """a short team code for the cards (Sorare's, else the first letters of the name)"""
+    if c and isinstance(c, str):
+        return c.upper()[:4]
+    w = [x for x in str(name or "?").replace("-", " ").split() if x.lower() not in ("fc", "cf", "afc", "sc", "ac", "as", "rc", "ss", "ud", "cd", "sv", "vfl", "vfb", "tsg", "1.", "ogc", "losc", "stade", "real", "club")]
+    return (w[0] if w else str(name or "?"))[:3].upper()
+
+
 def predict():
     up_path = RAW / "upcoming.parquet"
     if not (MODELS / "model.txt").exists() or not up_path.exists():
@@ -363,6 +371,8 @@ def predict():
             "player_slug": slug, "name": r["player_name"], "position": POS_SHORT[r["position"]],
             "team": r["team"], "team_name": r["home_name"] if r["is_home"] else r["away_name"],
             "opp": r["opp"], "opp_name": r["away_name"] if r["is_home"] else r["home_name"], "is_home": bool(r["is_home"]),
+            "team_code": code(r.get("home_code") if r["is_home"] else r.get("away_code"), r["home_name"] if r["is_home"] else r["away_name"]),
+            "opp_code": code(r.get("away_code") if r["is_home"] else r.get("home_code"), r["away_name"] if r["is_home"] else r["home_name"]),
             "game_id": gid, "kickoff": kick.isoformat(), "started": bool(kick <= now or r.get("game_status") in ("playing", "played")),
             "competition": r["comp_name"] or r["competition"], "in_set": bool(r["in_set"]), "model": model,
             "p_start": round(float(p_start), 3), "p_play": round(p_play, 3),

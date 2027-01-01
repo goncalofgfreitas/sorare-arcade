@@ -24,7 +24,7 @@ ODDS = "footballPlayingStatusOdds { starterOddsBasisPoints substituteOddsBasisPo
 GAME_QUERY = """
 query G($id: ID!) { anyGame(id: $id) { ... on Game {
   id date statusTyped competition { slug displayName }
-  homeTeam { slug name } awayTeam { slug name }
+  homeTeam { slug name code } awayTeam { slug name code }
   playerGameScores {
     ... on PlayerGameScore {
       projectedScore projection { score grade reliabilityBasisPoints } positionTyped
@@ -100,6 +100,7 @@ def main():
                 "top4": is_top4(meta["competition"], meta["comp_name"]),
                 "home_team": home.get("slug"), "away_team": away.get("slug"),
                 "home_name": home.get("name"), "away_name": away.get("name"),
+                "home_code": home.get("code"), "away_code": away.get("code"),
                 "team": team, "is_home": team == home.get("slug") if team else None,
                 "opp": away.get("slug") if team == home.get("slug") else home.get("slug"),
                 "player_slug": p.get("slug"), "player_name": p.get("displayName"),
