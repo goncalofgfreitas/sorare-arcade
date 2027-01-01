@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20261231.2105";
+const SCRIPT_VERSION = "20270101.0355";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -622,10 +622,9 @@ async function fetchProfile() {
     revealed(season), revealed(season - 1),
   ]);
   // essence you got from scrapping (only needed when the packs don't list their common players)
-  const listed = (packs || []).some((pk) => pk.commonPlayers?.length);
-  const essence = listed ? [] : await step("essence history", () => pagedNodes(`query E($after: String) { currentUser {
+  const essence = await step("essence history", () => pagedNodes(`query E($after: String) { currentUser {
     cardShardsHistoryTransactions(rarity: common, sport: NBA, filterBy: CREDIT, first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { __typename date label description totalQuantity } } } }`,
+      pageInfo { hasNextPage endCursor } nodes { __typename date label description totalQuantity quantityByFlavour { count displayName slug } } } } }`,
     (d) => d.currentUser?.cardShardsHistoryTransactions, 60)) || [];
   return Object.assign(res, { me, packs: packs || [], bundles: bundles || [], pulled: pulled || [], revealed: [rev0, rev1].filter(Boolean), essence, season });
 }
@@ -660,7 +659,7 @@ function profileHtml(P) {
     const names = new Map();
     for (const c of seen.values()) names.set(c.anyPlayer.displayName, c);
     for (const e of P.essence) {
-      const text = `${e.label || ""} ${e.description || ""}`;
+      const text = `${e.label || ""} ${e.description || ""} ${(e.quantityByFlavour || []).map((q) => `${q.displayName} ${q.slug}`).join(" ")}`;
       for (const [nm, c] of names) if (nm && text.includes(nm)) { scrapped.push({ anyPlayer: c.anyPlayer, pictureUrl: c.pictureUrl }); break; }
     }
   }
@@ -691,6 +690,17 @@ function profileHtml(P) {
   if (bs) h += box(`<div class="prow"><span>${pesc(bs.label || "Best lineup")}</span><b>${Math.round(bs.taskLineup.score)} pts</b></div>
     <div class="row sm">${bs.taskLineup.taskAppearances.map((a) => `<div class="card"><div class="cimg">${a.card?.pictureUrl ? `<img src="${pesc(a.card.pictureUrl)}" alt="">` : `<div class="noimg">${pesc(a.anyPlayer?.displayName || "")}</div>`}</div>
       <div class="badge"><div class="mid">${a.score != null ? Math.round(a.score) : "–"}</div></div></div>`).join("")}</div>`);
+  // what Sorare actually keeps about scraps, so we can see where the scrapped players are (or aren't)
+  {
+    const packLists = (P.packs || []).reduce((a, pk) => a + (pk.commonPlayers?.length || 0), 0);
+    const ess = P.essence || [], kinds = {};
+    for (const e of ess) kinds[e.__typename] = (kinds[e.__typename] || 0) + 1;
+    const sample = ess.slice(0, 6).map((e) => `${e.__typename.replace("Source", "")} · ${e.label || "-"}${e.description ? ` · ${e.description}` : ""} · +${e.totalQuantity}${(e.quantityByFlavour || []).length ? ` [${e.quantityByFlavour.map((q) => `${q.displayName} ${q.count}`).join(", ")}]` : ""}`);
+    h += `<div class="box" style="font-size:11px;line-height:1.35"><div class="pl" style="margin-bottom:4px">Scrap record check</div>
+      Players listed inside your packs (kept + scrapped): ${packLists}<br>
+      Essence entries: ${ess.length}${Object.keys(kinds).length ? ` (${Object.entries(kinds).map(([k, n]) => `${k.replace("Source", "")} ${n}`).join(", ")})` : ""}<br>
+      ${sample.map((x) => pesc(x)).join("<br>")}</div>`;
+  }
   if (P.errors.length) h += `<div class="crit" style="font-size:11px">Couldn't read: ${pesc(P.errors.join(" · ")).slice(0, 300)}</div>`;
   return h;
 }
