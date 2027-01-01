@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.1435";
+const SCRIPT_VERSION = "20270101.1438";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -747,6 +747,7 @@ async function run(startPage, existingWv) {
     // a player in two games of the window: the first one not yet started
     if (!cur || (cur.started && !row.started) || (!cur.started === !row.started && ko < new Date(cur.kickoff).getTime())) bySlug.set(p.player_slug, row);
   }
+  const allBySlug = new Map(bySlug);
   // only the games the current set counts (asked of Sorare with your login; else the file's own flags)
   const setGames = await fetchSetGames(new Date(md0).toISOString());
   const anySet = (data.players || []).some((p) => p.in_set);
@@ -778,12 +779,31 @@ async function run(startPage, existingWv) {
   const subLocked = subRows.length > 0 && (!!submitted?.live || board?.myCurrentStep?.state === "LIVE" ||
     subRows.some((r) => (!r.missing && r.started) || (r.lv && r.lv.state !== "pre")));
 
-  const today = buildPool(cards, bySlug, 0), both = buildPool(cards, bySlug, 1);
-  // only cards the step's bench lists (when Sorare gave the bench)
+  // the step's bench is Sorare's own list of usable cards and the games they'd score in: when it has the games,
+  // it decides who plays today or tomorrow (the range comes from football.json for that game, or his next one)
+  const plainId = (id) => String(id || "").split(":").pop();
+  const benchMap = (bench) => {
+    if (!bench?.size || !bench.withGames) return null;
+    const m = new Map();
+    for (const [slug, b] of bench) {
+      const g = [...b.games].filter((x) => x.date).sort((x, y) => new Date(x.date) - new Date(y.date))
+        .find((x) => new Date(x.date).getTime() > Date.now() - 3 * 3600e3) || b.games[0];
+      if (!g) continue;
+      const rows = (data.players || []).filter((p) => p.player_slug === slug);
+      const row = rows.find((p) => plainId(p.game_id) === plainId(g.id)) || allBySlug.get(slug);
+      if (!row) continue;
+      const ko = g.date ? new Date(g.date).getTime() : new Date(row.kickoff).getTime();
+      m.set(slug, { ...row, pos: row.pos || row.position, game_id: g.id, kickoff: new Date(ko).toISOString(),
+        day: ko < md0 + 86400e3 ? 0 : ko < md0 + 2 * 86400e3 ? 1 : 2, started: Date.now() >= ko });
+    }
+    return m.size ? m : null;
+  };
+  const arcMap = benchMap(arcBench), sqMap = benchMap(squadBench);
   const onBench = (bench) => (r) => !bench?.size || bench.has(r.player_slug);
+  const today = buildPool(cards, arcMap || bySlug, 0), both = buildPool(cards, arcMap || bySlug, 1);
   const pool = today.pool.filter(onBench(arcBench));
   both.pool = both.pool.filter(onBench(arcBench));
-  const teamPool = today.pool.filter(onBench(squadBench));
+  const teamPool = buildPool(cards, sqMap || bySlug, 0).pool.filter(onBench(squadBench));
   const pool2 = [...pool, ...both.pool.filter((r) => r.day === 1 && !pool.some((x) => x.player_slug === r.player_slug))];
   let result = null, chance = null, result2 = null, chance2 = null, submittedTeam = null;
   const cal = data.calibration || null;
@@ -1026,7 +1046,9 @@ async function run(startPage, existingWv) {
     ${v.rows.map((r, i) => `<div class="row${tallRows[i] ? " tallrow" : ""}">${r.map((c) => card(c, "arcade")).join("")}</div>`).join("")}
     ${!v.rows.length && target != null ? `<div class="crit">${v.kind === "today" ? (() => {
       const miss = POS_ORDER.filter((x) => !pool.some((r) => r.pos === x));
-      return `Today's matchday: ${pool.length} of your players${miss.length ? `, no ${miss.join(", no ")}` : ""}. Try + Tomorrow`; })() : "No lineup"}</div>` : ""}
+      const bt = arcMap ? [...arcMap.values()].filter((r) => r.day === 0 && !r.started).length : null;
+      return `Today's matchday: ${pool.length} of your players${miss.length ? `, no ${miss.join(", no ")}` : ""}. Try + Tomorrow` +
+        `<br><span style="font-size:11px">Sorare's bench: ${arcBench?.size ?? "not readable"}${arcBench?.size ? ` cards${bt != null ? `, ${bt} with a game still to play today` : " (no games given)"}` : ""}</span>`; })() : "No lineup"}</div>` : ""}
     ${target == null ? `<div class="crit">The next Arcade board isn't open yet</div>` : ""}
     ${v.sugg && !subLocked ? `<div class="crit" id="curarc${v.key}">${v.same ? "This is your current lineup ✓" : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
     ${v.showSub ? `<a class="swap" id="arcsub${v.key}" href="sorare-action://arcade?v=${v.key}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
