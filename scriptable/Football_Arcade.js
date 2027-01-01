@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.0636";
+const SCRIPT_VERSION = "20270101.0817";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -338,10 +338,10 @@ async function retrySquadStep(stepId) {
 async function fetchSetGames(fromIso) {
   try {
     const to = new Date(new Date(fromIso).getTime() + 2 * 86400e3).toISOString();
-    const d = await gql(`query S($from: ISO8601DateTime!, $to: ISO8601DateTime!) { currentSet(sport: FOOTBALL) {
-      competitionGames(fromDate: $from, toDate: $to) { games { id } } } }`, { from: fromIso, to });
+    const d = await gql(`query S($from: ISO8601DateTime!, $to: ISO8601DateTime!) { cardSet { currentSet(sport: FOOTBALL) {
+      competitionGames(fromDate: $from, toDate: $to) { games { id } } } } }`, { from: fromIso, to });
     const ids = new Set();
-    for (const cg of d?.currentSet?.competitionGames || []) for (const g of cg?.games || []) if (g?.id) ids.add(String(g.id).split(":").pop());
+    for (const cg of d?.cardSet?.currentSet?.competitionGames || []) for (const g of cg?.games || []) if (g?.id) ids.add(String(g.id).split(":").pop());
     return ids.size ? ids : null;
   } catch (e) { console.log("Set games not readable: " + e.message.slice(0, 160)); return null; }
 }

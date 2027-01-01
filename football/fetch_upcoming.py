@@ -11,10 +11,10 @@ import pandas as pd
 from common import RAW, Sorare, is_top4, log, report
 
 SET_GAMES = """
-query S($from: ISO8601DateTime!, $to: ISO8601DateTime!) { currentSet(sport: FOOTBALL) {
+query S($from: ISO8601DateTime!, $to: ISO8601DateTime!) { cardSet { currentSet(sport: FOOTBALL) {
   slug
   competitionGames(fromDate: $from, toDate: $to) { competition { slug displayName } games { id date statusTyped } }
-} }"""
+} } }"""
 ALL_GAMES = """
 query A($from: ISO8601DateTime!, $to: ISO8601DateTime!) {
   competitionGames(sport: FOOTBALL, fromDate: $from, toDate: $to) { competition { slug displayName } games { id date statusTyped } }
@@ -48,7 +48,7 @@ def main():
     frm, to = md0.isoformat(), (md0 + timedelta(days=2)).isoformat()
     games, set_slug, notes = {}, None, []
     try:
-        cs = api.q(SET_GAMES, {"from": frm, "to": to}).get("currentSet") or {}
+        cs = (api.q(SET_GAMES, {"from": frm, "to": to}).get("cardSet") or {}).get("currentSet") or {}
         set_slug = cs.get("slug")
         for cg in cs.get("competitionGames") or []:
             c = cg.get("competition") or {}
