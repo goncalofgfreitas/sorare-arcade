@@ -252,7 +252,76 @@ def backtest(d):
     top = np.argsort(-pd_)[: max(1, len(pd_) // 100)]
     res["decisive_top1pct_seen"] = round(float(seen[top].mean()), 3)
     res["pplay_vs_seen"] = [round(float(pplay.mean()), 3), round(float(te["played"].mean()), 3)]
+    try:
+        cal, made = arcade_calibration(te, P)
+        res["arcade_calibration"] = cal
+        res["arcade_check"] = made
+    except Exception as e:  # noqa: BLE001
+        res["arcade_calibration_error"] = str(e)[:200]
     return res
+
+
+def arcade_calibration(te, P, galleries=30, n=3000):
+    """Replay the held-out matchdays: made-up galleries of 40 players who played that matchday, the best
+    lineup by average (1 GK, 1 DEF, 1 MID, 1 FWD + 1 outfield), its simulated chance at several targets
+    against what the five really scored. Fits chance_real = logistic(a*logit(p) + b*target/100 + c)."""
+    te = te.reset_index(drop=True)
+    ps_, pb, psp = P["p_start"], P["p_bench"], P["p_subplay"]
+    psub = (1 - ps_) * pb * psp
+    rows = []
+    for i in range(len(te)):
+        pp = ps_[i] + psub[i]
+        q = combine(ps_[i], psub[i], P["q_start"][i], P["q_sub"][i]) if pp > 0.01 else P["q_start"][i]
+        rows.append((min(1.0, pp), q))
+    te["p_play"] = [r[0] for r in rows]
+    te["qv"] = [r[1] for r in rows]
+    te["mean_exp"] = [r[0] * rng_mean(r[1]) for r in rows]
+    te["md"] = (te["date"] - pd.Timedelta(hours=7)).dt.floor("D")
+    targets = [200, 230, 260, 290, 320, 350, 380]
+    X, Y = [], []
+    for md, g in te.groupby("md"):
+        g = g[g["pos"].notna()]
+        if len(g) < 120:
+            continue
+        for _ in range(galleries):
+            gal = g.sample(40, random_state=int(RNG.integers(1e9)))
+            gal = gal.sort_values("mean_exp", ascending=False)
+            pick, used = [], set()
+            for pos in (0, 1, 2, 3):
+                c = gal[(gal["pos"] == pos) & ~gal["player_slug"].isin(used)].head(1)
+                if c.empty:
+                    break
+                pick.append(c.index[0]); used.add(c["player_slug"].iloc[0])
+            if len(pick) < 4:
+                continue
+            c = gal[(gal["pos"] != 0) & ~gal["player_slug"].isin(used)].head(1)
+            if c.empty:
+                continue
+            pick.append(c.index[0])
+            lineup = gal.loc[pick]
+            tot = np.zeros(n)
+            for _, r in lineup.iterrows():
+                v = draw(r["qv"], n)
+                v[RNG.random(n) >= r["p_play"]] = 0
+                tot += np.maximum(v, 0)
+            real = float(lineup["score"].sum())
+            for T in targets:
+                p = float((tot >= T).mean())
+                X.append([np.log(max(p, 1e-3) / max(1 - p, 1e-3)), T / 100])
+                Y.append(1.0 if real >= T else 0.0)
+    if len(Y) < 200:
+        return None, {"cases": len(Y)}
+    from sklearn.linear_model import LogisticRegression
+    lr = LogisticRegression(C=100).fit(np.array(X), np.array(Y))
+    cal = {"a": round(float(lr.coef_[0][0]), 3), "b": round(float(lr.coef_[0][1]), 3), "c": round(float(lr.intercept_[0]), 3)}
+    Xa, Ya = np.array(X), np.array(Y)
+    raw = 1 / (1 + np.exp(-Xa[:, 0]))
+    bands = []
+    for lo, hi in ((0, .1), (.1, .3), (.3, .5), (.5, .7), (.7, .9), (.9, 1.01)):
+        m = (raw >= lo) & (raw < hi)
+        if m.sum() >= 20:
+            bands.append({"raw": f"{lo:.0%}-{min(hi, 1):.0%}", "n": int(m.sum()), "raw_avg": round(float(raw[m].mean()), 3), "seen": round(float(Ya[m].mean()), 3)})
+    return cal, {"cases": len(Y), "bands": bands}
 
 
 def rng_mean(q):
@@ -274,6 +343,8 @@ def train():
         m.booster_.save_model(str(MODELS / f"{k}.txt"))
     (MODELS / "model.txt").write_text("\n".join(sorted(M)))
     (MODELS / "trained.txt").write_text(datetime.now(timezone.utc).date().isoformat())
+    if res.get("arcade_calibration"):
+        write_json(MODELS / "calibration.json", res["arcade_calibration"])
     res["trained"] = datetime.now(timezone.utc).isoformat()
     report("model", res)
 
@@ -391,7 +462,8 @@ def predict():
     write_json(WORK / "football.json", {
         "ok": True, "generated": now.isoformat(), "set": upr.get("set"),
         "matchdays": [str(md0), str(md0 + pd.Timedelta(days=1)), str(md0 + pd.Timedelta(days=2))],
-        "games": int(up.reset_index()["game_id"].nunique()), "calibration": None, "team_calibration": None,
+        "games": int(up.reset_index()["game_id"].nunique()), "team_calibration": None,
+        "calibration": json.loads((MODELS / "calibration.json").read_text()) if (MODELS / "calibration.json").exists() else None,
         "model_check": {k: v for k, v in (rep.get("model") or {}).items() if k != "decisive_bands"},
         "players": out})
     log.info("football.json: %d players in %d games", len(out), up.reset_index()["game_id"].nunique())
