@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.1511";
+const SCRIPT_VERSION = "20270101.1924";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -439,6 +439,48 @@ async function retrySquadStep(stepId) {
   throw new Error(lastErr || "retry refused");
 }
 
+// the official lineups of games kicking off soon (announced about an hour before): {game id: {slug: "start"|"bench"}, with the sides out}
+async function fetchLineups(gameIds) {
+  const out = new Map();
+  const plain = (id) => String(id).split(":").pop();
+  const F = "startingLineupAvailable startingLineup { slug } bench { slug }";
+  await Promise.all([...gameIds].slice(0, 20).map(async (gid) => {
+    try {
+      const g = (await gql(`query F($id: ID!) { anyGame(id: $id) { ... on Game { homeTeam { slug } awayTeam { slug }
+        homeFormation { ${F} } awayFormation { ${F} } } } }`, { id: gid })).anyGame;
+      if (!g) return;
+      const roles = new Map(), teams = new Set();
+      for (const [side, team] of [["homeFormation", g.homeTeam?.slug], ["awayFormation", g.awayTeam?.slug]]) {
+        const f = g[side];
+        if (!f?.startingLineupAvailable) continue;
+        teams.add(team);
+        for (const row of f.startingLineup || []) for (const pl of row || []) if (pl?.slug) roles.set(pl.slug, "start");
+        for (const pl of f.bench || []) if (pl?.slug && !roles.has(pl.slug)) roles.set(pl.slug, "bench");
+      }
+      if (teams.size) out.set(plain(gid), { roles, teams });
+    } catch (e) { console.log(`Lineups of ${gid} not readable: ${e.message.slice(0, 120)}`); }
+  }));
+  return out;
+}
+// a player's numbers once his team's lineup is out: starter -> his "if he starts" range, bench -> his
+// "if he comes on" range with his chance of coming on, not in the squad -> out
+function applyLineup(p, role) {
+  p.lineup = role;
+  if (role === "start" && p.qs) {
+    [p.q10, p.q25, p.q50, p.q75, p.q90] = p.qs;
+    p.p_start = 0.98; p.p_play = 0.99;
+    if (p.dec_s != null) p.p_decisive = 0.98 * p.dec_s;
+    if (p.ga_s != null) p.p_goal_assist = 0.98 * p.ga_s;
+  } else if (role === "bench" && p.qb) {
+    [p.q10, p.q25, p.q50, p.q75, p.q90] = p.qb;
+    p.p_start = 0; p.p_play = p.p_subplay ?? 0.4;
+    if (p.dec_b != null) p.p_decisive = p.p_play * p.dec_b;
+    if (p.ga_b != null) p.p_goal_assist = p.p_play * p.ga_b;
+  } else if (role === "out") {
+    p.p_start = 0; p.p_play = 0; p.p_decisive = 0; p.p_goal_assist = 0; p.out = true;
+  }
+}
+
 // the games the current Arcade set counts, today's and tomorrow's matchdays (ids without the "Game:" prefix)
 async function fetchSetGames(fromIso) {
   try {
@@ -691,7 +733,7 @@ function buildPool(cards, bySlug, maxDay) {
     const a = c?.anyPlayer, bonus = c?.skinEdition?.bonus;
     if (!a?.slug || bonus == null) continue;   // only cards with an Arcade edition bonus
     const t = bySlug.get(a.slug);
-    if (!t || t.day > maxDay || t.started) continue;
+    if (!t || t.day > maxDay || t.started || t.out || t.lineup === "out") continue;
     if (MANUAL_OUT.includes(a.displayName)) continue;
     if (t.suspended) { notes.push(`${a.displayName}: suspended`); continue; }
     const pos = POS_OF[c.positionTyped] || t.position;
@@ -755,6 +797,17 @@ async function run(startPage, existingWv) {
   }
   const squadClaim = squad?.state === "CLAIMABLE";
 
+  // lineups announced for games kicking off in the next 90 minutes (the file may be up to 30 minutes behind)
+  {
+    const soon = new Set((data.players || []).filter((p) => { const ko = new Date(p.kickoff).getTime();
+      return ko > Date.now() && ko - Date.now() < 90 * 60e3 && p.lineup == null; }).map((p) => p.game_id));
+    const lu = soon.size ? await fetchLineups(soon) : new Map();
+    for (const p of data.players || []) {
+      const l = lu.get(String(p.game_id).split(":").pop());
+      if (l && l.teams.has(p.team)) applyLineup(p, l.roles.get(p.player_slug) || "out");
+    }
+    data.lineupsLive = lu.size;
+  }
   // every player in the window, with the matchday he plays on (0 = today's, 1 = tomorrow's; 07:00 to 07:00 UTC)
   const md0 = data.matchdays?.[0] ? new Date(data.matchdays[0]).getTime() : Date.now();
   const bySlug = new Map();
@@ -851,7 +904,7 @@ async function run(startPage, existingWv) {
   const taskStats = (dailyTask?.stats || []).map(String);
   const gaOnly = taskStats.length > 0 && taskStats.every((s) => /goal|assist/i.test(s) && !/conceded|own/i.test(s));
   const pickChanceOf = (r) => (r ? (gaOnly ? r.p_goal_assist : r.p_decisive) ?? null : null);
-  const pickPool = [...bySlug.values()].filter((r) => r.day === 0 && !r.started && !r.suspended && pickChanceOf(r) != null);
+  const pickPool = [...bySlug.values()].filter((r) => r.day === 0 && !r.started && !r.suspended && !r.out && r.lineup !== "out" && pickChanceOf(r) != null);
   const cardPic = new Map(cards.filter((c) => c?.anyPlayer?.slug && c.pictureUrl).map((c) => [c.anyPlayer.slug, c.pictureUrl]));
   let picker = [...pickPool].sort((a, b) => pickChanceOf(b) - pickChanceOf(a) || b.p_start - a.p_start)[0] || null;
   if (picker) picker = { ...picker, picture: cardPic.get(picker.player_slug) || null };
@@ -938,7 +991,7 @@ async function run(startPage, existingWv) {
   const games0 = new Set([...bySlug.values()].filter((p) => p.day === 0).map((p) => p.game_id)).size;
   const games1 = new Set([...bySlug.values()].filter((p) => p.day === 1).map((p) => p.game_id)).size;
   const started0 = new Set([...bySlug.values()].filter((p) => p.day === 0 && p.started).map((p) => p.game_id)).size;
-  const info = `${games0} games today${started0 ? ` (${started0 >= games0 ? "all" : started0} started)` : ""} · ${games1} tomorrow · ranges ${ageMin ?? "?"} min old · captain ${capArc != null ? `+${Math.round(capArc * 100)}%` : "bonus not found"} · ${((Date.now() - t0) / 1000).toFixed(1)}s · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}`;
+  const info = `${games0} games today${started0 ? ` (${started0 >= games0 ? "all" : started0} started)` : ""} · ${games1} tomorrow · ranges ${ageMin ?? "?"} min old · captain ${capArc != null ? `+${Math.round(capArc * 100)}%` : "bonus not found"}${(() => { const n = new Set((data.players || []).filter((p) => p.lineup).map((p) => p.game_id)).size; return n ? ` · lineups out for ${n} game${n > 1 ? "s" : ""}` : ""; })()} · ${((Date.now() - t0) / 1000).toFixed(1)}s · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}`;
   console.log(lines.join("\n") + "\n" + info);
   RUN_LINES = lines;
   if (!config.runsInApp) return;
@@ -959,7 +1012,9 @@ async function run(startPage, existingWv) {
     const [first, second] = isHome ? [p.team_code, p.opp_code] : [p.opp_code, p.team_code];
     const tm = (code, own) => `<span class="${own ? "own" : "opp"}">${esc(code || "?")}</span>`;
     const pic = p.picture ? `<img src="${esc(p.picture)}" alt="">` : `<div class="noimg">${esc(p.name)}</div>`;
-    const playLine = p.missing ? "" : p.injury ? `<div class="inj">${esc(p.injury)}</div>`
+    const playLine = p.missing ? "" : p.lineup === "start" ? `<div class="xi">in the XI ✓</div>`
+      : p.lineup === "bench" ? `<div class="inj">bench · on ${pct(p.p_play ?? 0)}</div>`
+      : p.injury ? `<div class="inj">${esc(p.injury)}</div>`
       : (p.p_play ?? 1) < 0.85 ? `<div class="inj">plays ${pct(p.p_play)}</div>` : "";
     return `<div class="card" onclick="pp(${id})">${pic}
       <div class="badge">
@@ -1009,7 +1064,8 @@ async function run(startPage, existingWv) {
       const top = p.q90 * b * 1.15;
       h += box(`<div class="prow"><span>His score if he plays</span><span>average ${Math.round(condMean(p) * b)}</span></div>${bar(p.q10 * b, p.q90 * b, p.q50 * b, top)}
         <div class="pl" style="margin-top:4px;font-size:11px">${p.model === "full" ? "Our model (top-4 leagues history + Sorare's projection)" : "From Sorare's projection (no history for his league here)"}${b > 1 ? `, with your +${Math.round((b - 1) * 100)}% card` : ""}</div>`);
-      h += box(`<div class="pgrid c3">${stat(pct(p.p_start ?? 0), "starts")}${stat(pct(p.p_play ?? 0), "plays")}${stat(Math.round(rangeMean(p) * b), "expected")}</div>
+      h += box(`${p.lineup ? `<div class="pl" style="margin-bottom:6px;color:${p.lineup === "start" ? "#7CFC9A" : "#ffb84a"}">${p.lineup === "start" ? "In the announced starting XI" : p.lineup === "bench" ? "On the bench in the announced lineup" : "Not in the announced squad"}</div>` : ""}
+        <div class="pgrid c3">${stat(pct(p.p_start ?? 0), "starts")}${stat(pct(p.p_play ?? 0), "plays")}${stat(Math.round(rangeMean(p) * b), "expected")}</div>
         ${p.odds_start != null ? `<div class="pl" style="margin-top:6px">Sorare's start odds: ${pct(p.odds_start)}</div>` : ""}`);
       h += box(`<div class="pl" style="margin-bottom:6px">Who expects what</div>
         <div class="pgrid c3">${stat(p.sorare_proj != null ? Math.round(p.sorare_proj) : "–", "Sorare")}${stat(p.l5 != null ? Math.round(p.l5) : "–", "last 5 played")}${stat(p.l15 != null ? Math.round(p.l15) : p.avg15 != null ? Math.round(p.avg15) : "–", "last 15 played")}</div>`);
@@ -1045,7 +1101,7 @@ async function run(startPage, existingWv) {
   else mkView("today", result, pool, chance);
   if (result2) mkView("tomorrow", result2, pool2, chance2);
   const viewLabel = (w) => (w.kind === "live" ? "Live" : w.kind === "today" ? "Today" : "+ Tomorrow") + (w.chance != null ? ` · ${pct(w.chance)}` : "");
-  const tallRows = [0, 1].map((r) => arcViews.some((v) => (v.rows[r] || []).some((p) => p.injury || (p.p_play ?? 1) < 0.85)));
+  const tallRows = [0, 1].map((r) => arcViews.some((v) => (v.rows[r] || []).some((p) => p.injury || p.lineup || (p.p_play ?? 1) < 0.85)));
   const viewExtra = (v) => 22 * tallRows.filter(Boolean).length + (arcViews.some((x) => x.kind === "live") ? 30 : 0) +
     (v.sugg && !subLocked ? 26 : 0) + (v.showSub ? 48 : 0) + (arcViews.length > 1 ? 40 : 0) - 18;
   const arcCw = () => cwFor(Math.max(0, ...arcViews.map(viewExtra)));
@@ -1140,7 +1196,7 @@ async function run(startPage, existingWv) {
     .cap { background:#ffd54a; color:#071c14; border-radius:50%; width:16px; height:16px; line-height:16px; font-size:11px; font-weight:900; text-shadow:none; } .pos { color:#9fe7c4; } .bonus { color:#ffb84a; }
     .teams { font-size:13px; margin-top:2px; } .own { font-weight:800; color:#fff; } .opp { color:#8fab9f; } .v { color:#8fab9f; margin:0 5px; font-size:11px; }
     .mid { font-size:20px; font-weight:800; margin-top:1px; line-height:1.1; } .range { font-size:12px; color:#cfe8dc; }
-    .inj { font-size:11px; color:#ffb84a; margin-top:2px; } .tip { font-size:11px; color:#8fab9f; white-space:nowrap; }
+    .inj { font-size:11px; color:#ffb84a; margin-top:2px; } .xi { font-size:11px; color:#7CFC9A; margin-top:2px; } .tip { font-size:11px; color:#8fab9f; white-space:nowrap; }
     .warn { color:#ffb84a; text-align:center; font-size:13px; margin:6px 0; } .foot { color:#8fab9f; font-size:10px; text-align:center; margin-top:4px; }
     .pages { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; margin:0 -10px; scrollbar-width:none; } .pages::-webkit-scrollbar { display:none; }
     .page { flex:0 0 100%; min-width:0; max-width:100%; overflow-x:hidden; scroll-snap-align:start; padding:0 10px; box-sizing:border-box; }

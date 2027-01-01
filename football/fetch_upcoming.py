@@ -35,6 +35,34 @@ query G($id: ID!) { anyGame(id: $id) { ... on Game {
   }
 } } }"""
 
+# the official lineups once announced (usually about an hour before kick-off)
+FORM = "startingLineupAvailable startingLineup { slug } bench { slug }"
+FORM_QUERY = f"""query F($id: ID!) {{ anyGame(id: $id) {{ ... on Game {{
+  homeFormation {{ {FORM} }} awayFormation {{ {FORM} }} }} }} }}"""
+
+
+def lineup_roles(api, gid, notes):
+    """{player slug: 'start' | 'bench'} for each side whose lineup is out, and the set of teams it covers"""
+    try:
+        g = api.q(FORM_QUERY, {"id": gid})["anyGame"] or {}
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"lineups {gid}: {e}"[:200])
+        return {}, set()
+    roles, sides = {}, set()
+    for side in ("homeFormation", "awayFormation"):
+        f = g.get(side) or {}
+        if not f.get("startingLineupAvailable"):
+            continue
+        sides.add(side)
+        for row in f.get("startingLineup") or []:
+            for pl in row or []:
+                if pl and pl.get("slug"):
+                    roles[pl["slug"]] = "start"
+        for pl in f.get("bench") or []:
+            if pl and pl.get("slug"):
+                roles.setdefault(pl["slug"], "bench")
+    return roles, sides
+
 
 def matchday_start(now):
     d = now.replace(hour=7, minute=0, second=0, microsecond=0)
@@ -83,6 +111,9 @@ def main():
         if not g:
             continue
         home, away = (g.get("homeTeam") or {}), (g.get("awayTeam") or {})
+        # lineups: only asked for games in the next 3 hours (earlier they aren't out)
+        ko = datetime.fromisoformat(str(g["date"]).replace("Z", "+00:00"))
+        roles, sides = lineup_roles(api, gid, notes) if now - timedelta(hours=2) <= ko <= now + timedelta(hours=3) else ({}, set())
         for s in g.get("playerGameScores") or []:
             if not s:
                 continue
@@ -92,7 +123,9 @@ def main():
             odds = st.get("footballPlayingStatusOdds") or {}
             inj = p.get("activeInjuries") or []
             sus = p.get("activeSuspensions") or []
+            side = "homeFormation" if team == home.get("slug") else "awayFormation"
             rows.append({
+                "lineup_known": side in sides, "lineup_role": (roles.get(p.get("slug"), "out") if side in sides else None),
                 "game_id": g["id"], "kickoff": g["date"], "game_status": g.get("statusTyped"),
                 "competition": meta["competition"], "comp_name": meta["comp_name"], "in_set": meta["in_set"],
                 "top4": is_top4(meta["competition"], meta["comp_name"]),
@@ -113,7 +146,7 @@ def main():
             })
     df = pd.DataFrame(rows)
     df.to_parquet(RAW / "upcoming.parquet", index=False)
-    report("upcoming", {"when": now.isoformat(), "window": [frm, to], "set": set_slug, "games": len(games),
+    report("upcoming", {"when": now.isoformat(), "lineups_known": int(df["lineup_known"].sum()) if len(df) else 0, "window": [frm, to], "set": set_slug, "games": len(games),
                         "games_in_set": sum(1 for m in games.values() if m["in_set"]), "rows": len(df),
                         "with_odds": with_odds and bool(len(df)) and bool(df["odds_start"].notna().any()),
                         "set_competitions": sorted({m["comp_name"] or m["competition"] for m in games.values() if m["in_set"]}),

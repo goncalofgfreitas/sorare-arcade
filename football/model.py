@@ -435,6 +435,14 @@ def predict():
             p_start = p_bench = 0.0
         elif injured and not (has_odds and odds[0] / sum(odds) > 0.5):
             p_start, p_bench = p_start * 0.1, p_bench * 0.2
+        # the official lineup, once announced, settles who starts, who is on the bench and who is out
+        role = r.get("lineup_role") if r.get("lineup_known") is True else None
+        if role == "start":
+            p_start, p_bench = 0.98, 0.02
+        elif role == "bench":
+            p_start, p_bench = 0.0, 1.0
+        elif role == "out":
+            p_start, p_bench = 0.0, 0.0
         p_sub = p_bench * msp
         p_play = float(min(1.0, p_start + p_sub))
         if p_play < 0.03:
@@ -449,7 +457,10 @@ def predict():
             "opp_code": code(r.get("away_code") if r["is_home"] else r.get("home_code"), r["away_name"] if r["is_home"] else r["home_name"]),
             "game_id": gid, "kickoff": kick.isoformat(), "started": bool(kick <= now or r.get("game_status") in ("playing", "played")),
             "competition": r["comp_name"] or r["competition"], "in_set": bool(r["in_set"]), "model": model,
-            "p_start": round(float(p_start), 3), "p_play": round(p_play, 3),
+            "p_start": round(float(p_start), 3), "p_play": round(p_play, 3), "lineup": role,
+            # his range if he starts / if he comes on, and his chances after each (the phone applies a lineup itself)
+            "qs": [round(float(v), 1) for v in qs], "qb": [round(float(v), 1) for v in qb], "p_subplay": round(float(msp), 3),
+            "dec_s": round(float(ds), 3), "dec_b": round(float(db), 3), "ga_s": round(float(gs_), 3), "ga_b": round(float(gb_), 3),
             **{k: round(float(v), 1) for k, v in zip(("q10", "q25", "q50", "q75", "q90"), q)},
             "p_decisive": round(float(p_start * ds + p_sub * db), 3),
             "p_goal_assist": round(float(p_start * gs_ + p_sub * gb_), 3),
