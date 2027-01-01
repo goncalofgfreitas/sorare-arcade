@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.1438";
+const SCRIPT_VERSION = "20270101.1447";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -247,9 +247,10 @@ async function fetchCaptainBonus(mode) {
 }
 
 // the step's bench: your cards Sorare lets you use in this step, each with its bench id and the games it can score in
-async function fetchBench(mode) {
-  const q = (withGames) => `query B($after: String) { currentUser { setBoard(mode: ${mode}, sport: FOOTBALL) { myCurrentStep {
-    myFilteredBench(filters: { includeUsed: true }, first: 100, after: $after) { pageInfo { hasNextPage endCursor }
+async function fetchBench(mode, lineupId = null) {
+  // lineupId: the lineup being edited, so its own cards count as available
+  const q = (withGames) => `query B($after: String${lineupId ? ", $lineup: String" : ""}) { currentUser { setBoard(mode: ${mode}, sport: FOOTBALL) { myCurrentStep {
+    myFilteredBench(filters: { includeUsed: true${lineupId ? ", lineupId: $lineup" : ""} }, first: 100, after: $after) { pageInfo { hasNextPage endCursor }
       nodes { anyPlayer { slug } bonus ... on ComposeTeamBenchCard { id position anyCard { slug } }
         ${withGames ? "eligiblePlayerGameScores { anyGame { id date } }" : ""} } } } } } }`;
   for (const withGames of [true, false]) {
@@ -257,7 +258,7 @@ async function fetchBench(mode) {
       const map = new Map();
       let after = null;
       for (let page = 0; page < 10; page++) {
-        const conn = (await gql(q(withGames), { after })).currentUser?.setBoard?.myCurrentStep?.myFilteredBench;
+        const conn = (await gql(q(withGames), lineupId ? { after, lineup: lineupId } : { after })).currentUser?.setBoard?.myCurrentStep?.myFilteredBench;
         if (!conn) break;
         for (const n of conn.nodes || []) {
           const slug = n?.anyPlayer?.slug;
@@ -722,9 +723,14 @@ let RUN_LINES = [];
 
 async function run(startPage, existingWv) {
   const t0 = Date.now();
-  let [cards, board, data, background, squad, submitted, daily, updated, arcBench, squadBench] = await Promise.all(
-    [fetchCards(), fetchBoard(), fetchData(), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), existingWv ? null : UPDATE,
-     fetchBench("CAREER"), fetchBench("SQUAD")]);
+  let [cards, board, data, background, squad, submitted, daily, updated] = await Promise.all(
+    [fetchCards(), fetchBoard(), fetchData(), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), existingWv ? null : UPDATE]);
+  const [arcBench, squadBench] = await Promise.all([fetchBench("CAREER", submitted?.lineupId || null), fetchBench("SQUAD", squad?.myLineupId || null)]);
+  // the cards already in your lineups can always go back in
+  for (const [bench, rows] of [[arcBench, submitted || []], [squadBench, squad?.mySub || []]]) {
+    if (!bench?.size) continue;
+    for (const r of rows) if (r.slug && !bench.has(r.slug)) bench.set(r.slug, { benchId: null, cardSlug: null, bonus: r.bonus, games: [] });
+  }
   const [capArc, capSq] = await Promise.all([fetchCaptainBonus("CAREER"), fetchCaptainBonus("SQUAD")]);
   const CAP_A = capArc ?? 0, CAP_S = capSq ?? 0;
   if (updated === "installed" && (await offerRestart()) === "restart") return "restart";
@@ -1047,8 +1053,9 @@ async function run(startPage, existingWv) {
     ${!v.rows.length && target != null ? `<div class="crit">${v.kind === "today" ? (() => {
       const miss = POS_ORDER.filter((x) => !pool.some((r) => r.pos === x));
       const bt = arcMap ? [...arcMap.values()].filter((r) => r.day === 0 && !r.started).length : null;
+      const cut = today.pool.length - pool.length;
       return `Today's matchday: ${pool.length} of your players${miss.length ? `, no ${miss.join(", no ")}` : ""}. Try + Tomorrow` +
-        `<br><span style="font-size:11px">Sorare's bench: ${arcBench?.size ?? "not readable"}${arcBench?.size ? ` cards${bt != null ? `, ${bt} with a game still to play today` : " (no games given)"}` : ""}</span>`; })() : "No lineup"}</div>` : ""}
+        `<br><span style="font-size:11px">Sorare's bench: ${arcBench?.size ?? "not readable"}${arcBench?.size ? ` cards${bt != null ? `, ${bt} with a game still to play today` : ""}${cut > 0 ? ` · it leaves out ${today.pool.filter((r) => !pool.includes(r)).map((r) => esc(r.name)).join(", ")}` : ""}` : ""}</span>`; })() : "No lineup"}</div>` : ""}
     ${target == null ? `<div class="crit">The next Arcade board isn't open yet</div>` : ""}
     ${v.sugg && !subLocked ? `<div class="crit" id="curarc${v.key}">${v.same ? "This is your current lineup ✓" : submitted?.length ? "Your current lineup is different" : "No lineup submitted yet"}</div>` : ""}
     ${v.showSub ? `<a class="swap" id="arcsub${v.key}" href="sorare-action://arcade?v=${v.key}">${submitted?.length ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
