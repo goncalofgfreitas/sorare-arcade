@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20270101.0355";
+const SCRIPT_VERSION = "20270101.0401";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -690,17 +690,6 @@ function profileHtml(P) {
   if (bs) h += box(`<div class="prow"><span>${pesc(bs.label || "Best lineup")}</span><b>${Math.round(bs.taskLineup.score)} pts</b></div>
     <div class="row sm">${bs.taskLineup.taskAppearances.map((a) => `<div class="card"><div class="cimg">${a.card?.pictureUrl ? `<img src="${pesc(a.card.pictureUrl)}" alt="">` : `<div class="noimg">${pesc(a.anyPlayer?.displayName || "")}</div>`}</div>
       <div class="badge"><div class="mid">${a.score != null ? Math.round(a.score) : "–"}</div></div></div>`).join("")}</div>`);
-  // what Sorare actually keeps about scraps, so we can see where the scrapped players are (or aren't)
-  {
-    const packLists = (P.packs || []).reduce((a, pk) => a + (pk.commonPlayers?.length || 0), 0);
-    const ess = P.essence || [], kinds = {};
-    for (const e of ess) kinds[e.__typename] = (kinds[e.__typename] || 0) + 1;
-    const sample = ess.slice(0, 6).map((e) => `${e.__typename.replace("Source", "")} · ${e.label || "-"}${e.description ? ` · ${e.description}` : ""} · +${e.totalQuantity}${(e.quantityByFlavour || []).length ? ` [${e.quantityByFlavour.map((q) => `${q.displayName} ${q.count}`).join(", ")}]` : ""}`);
-    h += `<div class="box" style="font-size:11px;line-height:1.35"><div class="pl" style="margin-bottom:4px">Scrap record check</div>
-      Players listed inside your packs (kept + scrapped): ${packLists}<br>
-      Essence entries: ${ess.length}${Object.keys(kinds).length ? ` (${Object.entries(kinds).map(([k, n]) => `${k.replace("Source", "")} ${n}`).join(", ")})` : ""}<br>
-      ${sample.map((x) => pesc(x)).join("<br>")}</div>`;
-  }
   if (P.errors.length) h += `<div class="crit" style="font-size:11px">Couldn't read: ${pesc(P.errors.join(" · ")).slice(0, 300)}</div>`;
   return h;
 }
@@ -1716,6 +1705,7 @@ async function run(startPage, existingWv) {
     #profpage { height:calc(100vh - 34px); overflow-y:auto; -webkit-overflow-scrolling:touch; padding-bottom:30px; }
     #profbody > .pbox { margin:10px 0; } #profbody .row.sm { margin:6px 0 0; } #profbody .badge { min-height:0; }
     #profbody .noimg { font-size:11px; }
+    #profbody .cimg { aspect-ratio: 0.615; } #profbody .cimg img { width:100%; height:100%; object-fit:contain; display:block; }
     .row.sm .card { width:calc((100vw - 40px) / 5); }
     .row.sm .top, .row.sm .teams, .row.sm .range { font-size:10px; }
     .row.sm .v { margin:0 2px; font-size:9px; }
@@ -1976,15 +1966,21 @@ ${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " 
     const wv = existingWv || new WebView();
     let swapping = false;
     let submittingTeam = false, submittingArc = false;
-    let refreshing = false;
+    let refreshing = false, profileStarted = false;
     wv.shouldAllowRequest = (req) => {
       const u = String(req.url);
       if (u.startsWith("sorare-action://profile")) {
+        if (profileStarted) return false;   // once per run: only a new run or pull-to-refresh loads it again
+        profileStarted = true;
         (async () => {
           let html;
           try { html = profileHtml(await fetchProfile()); }
           catch (err) { html = `<div class="crit">Couldn't load your profile: ${esc(err.message)}</div>`; console.log("Profile: " + err.stack); }
-          await wv.evaluateJavaScript(`(() => { const b = document.getElementById("profbody"); if (b) b.innerHTML = ${JSON.stringify(html)}; return 1; })()`).catch(() => {});
+          await wv.evaluateJavaScript(`(() => { const b = document.getElementById("profbody"); if (!b) return 1;
+            const t = document.createElement("div"); t.innerHTML = ${JSON.stringify(html)};
+            const imgs = [...t.querySelectorAll("img")].map((im) => new Promise((r) => { const p = new Image(); p.onload = p.onerror = r; p.src = im.src; }));
+            Promise.race([Promise.all(imgs), new Promise((r) => setTimeout(r, 6000))]).then(() => { b.replaceChildren(...t.childNodes); });
+            return 1; })()`).catch(() => {});
         })();
         return false;
       }
