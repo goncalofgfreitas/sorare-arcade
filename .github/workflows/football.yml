@@ -1,0 +1,49 @@
+name: Football refresh
+# Sorare football: score history (once a day, and until the backfill is complete), the upcoming
+# matchdays' players and odds (every run), the model (retrained once a day) and football.json for
+# the phone. Everything is kept on the football-data branch, separate from the NBA data.
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      retrain:
+        description: "Retrain the model now"
+        type: boolean
+        default: false
+concurrency:
+  group: football-data
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      SFB_WORK: ${{ github.workspace }}/work
+      SORARE_API_KEY: ${{ secrets.SORARE_API_KEY }}
+      RETRAIN: ${{ github.event.inputs.retrain == 'true' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the football-data branch (or start it)
+        run: |
+          url="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git clone -q --depth 1 --branch football-data "$url" work || { mkdir -p work && cd work && git init -q && git remote add origin "$url"; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install pandas pyarrow requests lightgbm scikit-learn
+      - name: Refresh
+        run: python football/run.py
+      - name: Publish the football-data branch (history squashed so the repo stays small)
+        if: always()
+        working-directory: work
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan fresh
+          git add -A
+          git commit -qm "football data $(date -u +%FT%H:%M)" || exit 0
+          git push -qf origin fresh:football-data
