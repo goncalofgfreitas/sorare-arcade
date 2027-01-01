@@ -32,13 +32,8 @@ LEAGUE_NAMES = ("premier league", "laliga", "la liga", "bundesliga", "ligue 1")
 
 
 def is_top4(slug, name=""):
-    s, n = (slug or "").lower(), (name or "").lower()
-    if s in LEAGUES:
-        return True
-    if "2-bundesliga" in s or "women" in s or "femin" in s or "u19" in s or "u21" in s:
-        return False
-    return any(n == x or n.startswith(x + " ") for x in LEAGUE_NAMES) and not any(
-        w in n for w in ("2.", "women", "féminine", "u19", "u21", "cup", "pokal", "copa"))
+    """the four leagues, by Sorare's slugs (seen in the first run: bundesliga-de, laliga-es, ligue-1-fr, premier-league-gb-eng)"""
+    return (slug or "").lower() in LEAGUES
 
 
 class Sorare:
@@ -73,7 +68,10 @@ class Sorare:
                 return body["data"]
             if r.status_code == 200 and body.get("errors"):
                 raise RuntimeError("Sorare query error: " + json.dumps(body["errors"])[:500])
-            log.warning("HTTP %s attempt %d: %s", r.status_code, attempt, (r.text or "")[:300])
+            last = f"HTTP {r.status_code}: {(r.text or '')[:200]}"
+            log.warning("%s (attempt %d)", last, attempt)
+            if r.status_code in (400, 401, 403, 422):
+                raise RuntimeError("Sorare refused: " + last)
             time.sleep(5 * attempt)
         raise RuntimeError("Sorare query kept failing")
 

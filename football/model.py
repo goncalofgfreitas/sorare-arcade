@@ -22,7 +22,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from common import MODELS, RAW, WORK, log, report, write_json
+from common import LEAGUES, MODELS, RAW, WORK, log, report, write_json
 
 QS = [0.1, 0.25, 0.5, 0.75, 0.9]
 POS = {"Goalkeeper": 0, "Defender": 1, "Midfielder": 2, "Forward": 3}
@@ -132,7 +132,7 @@ def fit_q(X, y, a):
 
 def train_set(df):
     """finished top-4 games, the four positions, the player's own team known"""
-    d = df[df["score"].notna() & df["pos"].notna() & df["team"].notna()]
+    d = df[df["score"].notna() & df["pos"].notna() & df["team"].notna() & df["competition"].isin(list(LEAGUES))]
     return d[d["game_status"].fillna("played") == "played"]
 
 

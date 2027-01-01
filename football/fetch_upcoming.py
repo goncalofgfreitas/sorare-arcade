@@ -60,8 +60,6 @@ def main():
     try:
         for cg in api.q(ALL_GAMES, {"from": frm, "to": to}).get("competitionGames") or []:
             c = cg.get("competition") or {}
-            if not is_top4(c.get("slug"), c.get("displayName")):
-                continue
             for g in cg.get("games") or []:
                 if g and g.get("id"):
                     games.setdefault(g["id"], {"in_set": False, "competition": c.get("slug"), "comp_name": c.get("displayName")})

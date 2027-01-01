@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.0438";
+const SCRIPT_VERSION = "20270101.0636";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -334,6 +334,18 @@ async function retrySquadStep(stepId) {
   throw new Error(lastErr || "retry refused");
 }
 
+// the games the current Arcade set counts, today's and tomorrow's matchdays (ids without the "Game:" prefix)
+async function fetchSetGames(fromIso) {
+  try {
+    const to = new Date(new Date(fromIso).getTime() + 2 * 86400e3).toISOString();
+    const d = await gql(`query S($from: ISO8601DateTime!, $to: ISO8601DateTime!) { currentSet(sport: FOOTBALL) {
+      competitionGames(fromDate: $from, toDate: $to) { games { id } } } }`, { from: fromIso, to });
+    const ids = new Set();
+    for (const cg of d?.currentSet?.competitionGames || []) for (const g of cg?.games || []) if (g?.id) ids.add(String(g.id).split(":").pop());
+    return ids.size ? ids : null;
+  } catch (e) { console.log("Set games not readable: " + e.message.slice(0, 160)); return null; }
+}
+
 // ---------- The model's numbers (GitHub) ----------
 async function fetchData() {
   const tries = [() => new Request(DATA_URL), () => new Request(DATA_URL),
@@ -600,8 +612,11 @@ async function run(startPage, existingWv) {
     // a player in two games of the window: the first one not yet started
     if (!cur || (cur.started && !row.started) || (!cur.started === !row.started && ko < new Date(cur.kickoff).getTime())) bySlug.set(p.player_slug, row);
   }
+  // only the games the current set counts (asked of Sorare with your login; else the file's own flags)
+  const setGames = await fetchSetGames(new Date(md0).toISOString());
   const anySet = (data.players || []).some((p) => p.in_set);
-  if (anySet) for (const [k, v] of bySlug) if (!v.in_set) bySlug.delete(k);   // only games the current set counts
+  if (setGames) { for (const [k, v] of bySlug) if (!setGames.has(String(v.game_id).split(":").pop())) bySlug.delete(k); }
+  else if (anySet) for (const [k, v] of bySlug) if (!v.in_set) bySlug.delete(k);
 
   const ageMin = data.generated ? Math.round((Date.now() - new Date(data.generated).getTime()) / 60000) : null;
   let warn = !data.ok ? (data.note || "No ranges yet") : ageMin > STALE_AFTER_MIN ? `football.json is ${ageMin} min old` : "";

@@ -27,12 +27,18 @@ steps = []
 if history_due:
     steps.append(["fetch_history.py", "45" if backfilling else "15"])
 steps.append(["fetch_upcoming.py"])
-if (work / "raw" / "scores.parquet").exists() and (train_due and not backfilling or train_due and not model_file.exists()):
-    steps.append(["model.py", "train"])
+steps.append(["model.py", "train?"])
 steps.append(["model.py", "predict"])
 
 failed = []
 for st in steps:
+    if st[1:] == ["train?"]:
+        # retrain once a day when the backfill is done, or whenever there's no model yet
+        hist = (json.loads((work / "report.json").read_text(encoding="utf-8")) if (work / "report.json").exists() else {}).get("history") or {}
+        done = hist.get("days_missing", 1) == 0
+        if not (work / "raw" / "scores.parquet").exists() or not (train_due and (done or not model_file.exists())):
+            continue
+        st[1] = "train"
     print(f"::group::{' '.join(st)}", flush=True)
     r = subprocess.run([sys.executable, "-u", str(here / st[0]), *st[1:]], cwd=here)
     print("::endgroup::", flush=True)
