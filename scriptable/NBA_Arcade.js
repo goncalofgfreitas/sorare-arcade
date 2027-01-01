@@ -13,7 +13,7 @@
 // This copy's version. On each run the script reads scriptable/version.txt on GitHub; if it names a
 // newer version, it downloads the new script, saves it over this one and offers to restart.
 // If GitHub can't be reached, it just runs this copy.
-const SCRIPT_VERSION = "20270101.1614";
+const SCRIPT_VERSION = "20270101.1618";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -567,230 +567,6 @@ function formNote(t, slug, mm, proj, avg10, players) {
     } else if (Math.abs(mm - proj) > 6) note = "Our model and Rotowire disagree: the range is less certain";
   }
   return { note, why };
-}
-
-// ---------- Profile page (right-most): your packs, collection and best lineup ----------
-// Loaded only when you swipe to it, so the main run stays as fast. Everything comes from Sorare's API with
-// your login; nothing leaves the phone.
-const pesc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const TIER_STARS = { DNP: 1, DNP_PLUS: 1.5, ROSTER: 2, ROSTER_PLUS: 2.5, IMPACT: 3, IMPACT_PLUS: 3.5, STAR: 4, STAR_PLUS: 4.5, GOAT: 5 };
-
-async function pagedNodes(q, path, maxPages) {
-  const out = [];
-  let after = null;
-  for (let i = 0; i < maxPages; i++) {
-    const d = await gql(q, { after });
-    const conn = path(d);
-    if (!conn) break;
-    out.push(...(conn.nodes || []));
-    if (!conn.pageInfo?.hasNextPage) break;
-    after = conn.pageInfo.endCursor;
-  }
-  return out;
-}
-
-const CARD_FIELDS = `slug pictureUrl gameplayTier gameplayTierStars anyPlayer { slug displayName }`;
-
-// ---------- Pack check: would the bundle's packs finish your collection milestones? ----------
-// Milestones: the Arcade board's collection tasks (progress / target, which players or teams count).
-// Pack: the set's Platinum pack (Sorare's per-player draw odds for each slot). Simulated PACK_N packs at a time.
-const PACK_N = 10, PACK_SIMS = 4000;
-const REWARD_FIELDS = `__typename ... on InGameCurrencyRewardConfig { amount currency } ... on CoinRewardConfig { amount currency }
-  ... on MonetaryRewardConfig { amount { eurCents } } ... on CardPacksRewardConfig { cardPack { title } }
-  ... on CardShardRewardConfig { quantity } ... on CardRewardConfig { quality rarity }`;
-const TASK_FIELDS = `__typename
-  ... on CardsCountTargetTask { id title description progress target completedAt players { slug } specifiedTeams { slug name } rewardConfigs { ${REWARD_FIELDS} }
-    relatedPackConfigs { slug title quality cardsCount } }
-  ... on CompleteCollectionsCountTargetTask { id title description progress target completedAt rewardConfigs { ${REWARD_FIELDS} } }
-  ... on CardsCountTask { id description progress completedAt rewardConfigs { ${REWARD_FIELDS} } }`;
-async function fetchPackCheck(ownedSlugs) {
-  const r = { errors: [] };
-  const step = async (name, fn) => { try { return await fn(); } catch (e) { r.errors.push(`${name}: ${e.message.slice(0, 160)}`); return null; } };
-  const [tasksData, stepPacks] = await Promise.all([
-    step("milestones", async () => (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCollectionTasks { ${TASK_FIELDS} } } } }`)).currentUser?.setBoard?.myCollectionTasks || []),
-    step("packs on sale", async () => (await gql(`query { currentUser { setBoard(mode: CAREER, sport: NBA) { myCurrentStep {
-      ... on CareerStep { cardPacks { slug title quality cardsCount } } } } } }`)).currentUser?.setBoard?.myCurrentStep?.cardPacks || []),
-  ]);
-  r.tasks = (tasksData || []).filter((t) => t?.id);
-  const packs = [...(stepPacks || []), ...r.tasks.flatMap((t) => t.relatedPackConfigs || [])];
-  const pk = packs.find((x) => x?.quality === "PLATINUM") || packs.find((x) => /platinum/i.test(x?.title || ""));
-  r.packsSeen = [...new Set(packs.map((x) => x?.title).filter(Boolean))];
-  if (!pk) return r;
-  r.pack = { slug: pk.slug, title: pk.title, cardsCount: pk.cardsCount || 5 };
-  const slotsQ = Array.from({ length: r.pack.cardsCount }, (_, i) => `s${i}: slotGameplayTierOdds(slotIndex: ${i}) { probabilityBasisPoint
-    playerOdds { probabilityBasisPoint player { slug displayName } team { slug } } }`).join("\n");
-  const od = await step("pack odds", async () => (await gql(`query O($s: String!) { market { cardPack(slug: $s) { ${slotsQ} } } }`, { s: pk.slug })).market?.cardPack);
-  if (!od) return r;
-  // each slot: players and their draw chance (basis points -> share; the rest of the slot is "nobody new to count")
-  r.slots = Array.from({ length: r.pack.cardsCount }, (_, i) => {
-    const m = new Map();
-    for (const tier of od[`s${i}`] || []) for (const po of tier.playerOdds || []) {
-      const slug = po.player?.slug; if (!slug) continue;
-      const cur = m.get(slug) || { slug, name: po.player.displayName, team: po.team?.slug, p: 0 };
-      cur.p += (po.probabilityBasisPoint || 0) / 10000;
-      m.set(slug, cur);
-    }
-    return [...m.values()];
-  });
-  // which players move each milestone: its players, else its teams' players, else any new player of the set
-  const inPack = new Map(r.slots.flat().map((x) => [x.slug, x]));
-  r.results = [];
-  for (const t of r.tasks) {
-    if (t.completedAt || t.target == null || t.progress >= t.target) continue;
-    const teams = new Set((t.specifiedTeams || []).map((x) => x.slug));
-    const listed = new Set((t.players || []).map((x) => x.slug));
-    const counts = (slug) => !ownedSlugs.has(slug) && (listed.size ? listed.has(slug) : teams.size ? teams.has(inPack.get(slug)?.team) : true);
-    const need = t.target - t.progress;
-    const cum = r.slots.map((sl) => { const e = sl.filter((x) => counts(x.slug)); let c = 0; return e.map((x) => ({ slug: x.slug, c: (c += x.p) })); });
-    let hit = 0, newSum = 0;
-    for (let k = 0; k < PACK_SIMS; k++) {
-      const got = new Set();
-      for (let n = 0; n < PACK_N; n++) for (const sl of cum) {
-        const u = Math.random();
-        if (!sl.length || u >= sl[sl.length - 1].c) continue;
-        let lo = 0, hi = sl.length - 1;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (sl[mid].c > u) hi = mid; else lo = mid + 1; }
-        got.add(sl[lo].slug);
-      }
-      newSum += got.size;
-      if (got.size >= need) hit++;
-    }
-    const eligible = new Set(cum.flat().map((x) => x.slug)).size;
-    r.results.push({ title: t.title || t.description || "Milestone", progress: t.progress, target: t.target, need,
-      chance: hit / PACK_SIMS, expNew: newSum / PACK_SIMS, eligible, rewards: t.rewardConfigs || [],
-      basis: listed.size ? "its players" : teams.size ? "its teams" : "any player you don't own" });
-  }
-  r.results.sort((a, b) => b.chance - a.chance || a.need - b.need);
-  return r;
-}
-function rewardText(rc) {
-  return (rc || []).map((x) => x.__typename === "InGameCurrencyRewardConfig" || x.__typename === "CoinRewardConfig"
-    ? `${x.amount} ${String(x.currency || "").toLowerCase().replace(/_/g, " ")}`
-    : x.__typename === "MonetaryRewardConfig" && x.amount?.eurCents != null ? `€${(x.amount.eurCents / 100).toFixed(0)}`
-    : x.__typename === "CardPacksRewardConfig" ? (x.cardPack?.title || "pack")
-    : x.__typename === "CardShardRewardConfig" ? `${x.quantity} essence`
-    : x.__typename === "CardRewardConfig" ? `${String(x.quality || x.rarity || "").toLowerCase()} card`
-    : x.__typename.replace("RewardConfig", "")).join(" + ") || "–";
-}
-
-async function fetchProfile() {
-  const res = { errors: [] };
-  const step = async (name, fn) => { try { return await fn(); } catch (e) { res.errors.push(`${name}: ${e.message}`); console.log(`Profile ${name}: ${e.message}`); return null; } };
-  const [ny, nm] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date()).split("-").map(Number);
-  const season = nm >= 10 ? ny : ny - 1;   // NBA season start year (2026 = 2026-27)
-  const revealed = (yr) => step(`revealed ${yr}`, async () => {
-    let total = null;
-    const cards = await pagedNodes(`query R($after: String) { currentUser { revealedCardsSummary(seasonStartYear: ${yr}, sport: NBA) { totalCards
-      cards(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${CARD_FIELDS} } } } } }`,
-      (d) => { total = d.currentUser?.revealedCardsSummary?.totalCards ?? total; return d.currentUser?.revealedCardsSummary?.cards; }, 80);
-    return { cards, total };
-  });
-  const [me, packs, bundles, pulled, rev0, rev1] = await Promise.all([
-    step("profile", async () => (await gql(`query { currentUser { nickname pictureUrl
-      setManagerProfileStats(sport: NBA) { label
-        ... on CollectionCompletionManagerProfileStat { percentage }
-        ... on BestScoreManagerProfileStat { taskLineup { score
-          taskAppearances { score bonus anyPlayer { slug displayName } card { pictureUrl gameplayTierStars } } } } } } }`)).currentUser),
-    step("packs", () => pagedNodes(`query P($after: String) { currentUser { packs(sport: NBA, first: 50, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { id claimed cards { ${CARD_FIELDS} }
-        commonPlayers { pictureUrl anyPlayer { slug displayName } } } } } }`, (d) => d.currentUser?.packs, 60)),
-    // reward boxes: a slot can hold a card or a whole pack
-    step("reward boxes", () => pagedNodes(`query B($after: String) { currentUser { probabilisticBundles(sport: NBA, first: 50, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { id opened
-        items { ... on ProbabilisticBundleSlotCardItem { anyCard { ${CARD_FIELDS} } }
-                ... on ProbabilisticBundleSlotPackItem { pack { id cards { ${CARD_FIELDS} } } } } } } } }`, (d) => d.currentUser?.probabilisticBundles, 60)),
-    step("pulled cards", () => pagedNodes(`query C($after: String) { currentUser { pulledCards(sport: NBA, first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { ${CARD_FIELDS} } } } }`, (d) => d.currentUser?.pulledCards, 60)),
-    revealed(season), revealed(season - 1),
-  ]);
-  // essence you got from scrapping (only needed when the packs don't list their common players)
-  const essence = await step("essence history", () => pagedNodes(`query E($after: String) { currentUser {
-    cardShardsHistoryTransactions(rarity: common, sport: NBA, filterBy: CREDIT, first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor } nodes { __typename date label description totalQuantity quantityByFlavour { count displayName slug } } } } }`,
-    (d) => d.currentUser?.cardShardsHistoryTransactions, 60)) || [];
-  const owned = await step("your cards", async () => new Set((await fetchCards()).map((c) => c?.anyPlayer?.slug).filter(Boolean)));
-  const packCheck = await step("pack check", () => fetchPackCheck(owned || new Set()));
-  return Object.assign(res, { me, packs: packs || [], bundles: bundles || [], pulled: pulled || [], revealed: [rev0, rev1].filter(Boolean), essence, season, packCheck });
-}
-
-function profileHtml(P) {
-  const me = P.me || {};
-  const opened = P.packs.filter((pk) => pk.claimed !== false);
-  // every card you got, from every list Sorare keeps (packs, reward boxes, card pulls, cards revealed per
-  // season), each card counted once even when two lists hold it; then players ranked by how many
-  const seen = new Map(), from = { packs: 0, boxes: 0, pulls: 0, revealed: 0, scrapped: 0 };
-  const add = (c, src) => { if (c?.slug && c.anyPlayer?.slug && !seen.has(c.slug)) { seen.set(c.slug, c); from[src]++; } };
-  const packIds = new Set();
-  for (const pk of opened) { packIds.add(pk.id); for (const c of pk.cards) add(c, "packs"); }
-  for (const b of P.bundles) if (b.opened !== false) for (const it of b.items || []) {
-    if (it.anyCard) add(it.anyCard, "boxes");
-    if (it.pack && !packIds.has(it.pack.id)) for (const c of it.pack.cards || []) add(c, "boxes");
-  }
-  for (const c of P.pulled) add(c, "pulls");
-  for (const r of P.revealed) for (const c of r.cards || []) add(c, "revealed");
-  // players you scrapped for essence: no card is left, so they come from each pack's list of common players
-  // (kept and scrapped); a pack's player counts as many times as the more complete of its two lists says
-  const scrapped = [];
-  for (const pk of opened) {
-    const kept = new Map(), drawn = new Map();
-    for (const c of pk.cards) if (c.anyPlayer?.slug) kept.set(c.anyPlayer.slug, (kept.get(c.anyPlayer.slug) || 0) + 1);
-    for (const cp of pk.commonPlayers || []) if (cp.anyPlayer?.slug) drawn.set(cp.anyPlayer.slug, { n: (drawn.get(cp.anyPlayer.slug)?.n || 0) + 1, cp });
-    for (const [slug, d] of drawn) for (let i = kept.get(slug) || 0; i < d.n; i++)
-      scrapped.push({ anyPlayer: d.cp.anyPlayer, pictureUrl: d.cp.pictureUrl });
-  }
-  // no lists in the packs: essence entries that name a player you've had
-  if (!scrapped.length && P.essence?.length) {
-    const names = new Map();
-    for (const c of seen.values()) names.set(c.anyPlayer.displayName, c);
-    for (const e of P.essence) {
-      const text = `${e.label || ""} ${e.description || ""} ${(e.quantityByFlavour || []).map((q) => `${q.displayName} ${q.slug}`).join(" ")}`;
-      for (const [nm, c] of names) if (nm && text.includes(nm)) { scrapped.push({ anyPlayer: c.anyPlayer, pictureUrl: c.pictureUrl }); break; }
-    }
-  }
-  from.scrapped = scrapped.length;
-  const byPlayer = new Map();
-  for (const c of [...seen.values(), ...scrapped]) {
-    const k = c.anyPlayer?.slug; if (!k) continue;
-    const e = byPlayer.get(k) || { name: c.anyPlayer.displayName, n: 0, picture: c.pictureUrl, stars: c.gameplayTierStars ?? TIER_STARS[c.gameplayTier] };
-    e.n++; if (c.pictureUrl) e.picture = c.pictureUrl;
-    byPlayer.set(k, e);
-  }
-  const top = [...byPlayer.values()].sort((a, b) => b.n - a.n).slice(0, 5);
-  const stats = me.setManagerProfileStats || [];
-  const done = stats.find((x) => typeof x.percentage === "number");
-  const box = (inner) => `<div class="pbox">${inner}</div>`;
-  let h = `<div class="phead" style="justify-content:center">${me.pictureUrl ? `<img class="pcard" style="width:64px;border-radius:50%" src="${pesc(me.pictureUrl)}" alt="">` : ""}
-    <div><div class="ptitle">${pesc(me.nickname || "You")}</div><div class="psub">NBA · Sorare profile</div></div></div>`;
-  h += box(`<div class="pgrid c2" style="text-align:center">
-    <div><div class="n">${opened.length}</div><div class="l">packs opened</div></div>
-    <div><div class="n">${done ? `${Math.round(done.percentage * 100)}%` : "–"}</div><div class="l">collection completed</div></div></div>`);
-  const revTotal = P.revealed.reduce((t, r) => t + (r.total || 0), 0);
-  const srcLine = `${seen.size + from.scrapped} players unpacked: ${from.packs} kept from packs, ${from.scrapped} scrapped for essence, ${from.boxes} from reward boxes, ${from.pulls} from card pulls, ${from.revealed} more from cards revealed${revTotal ? ` (Sorare says ${revTotal} cards revealed in the last two seasons)` : ""}${!from.scrapped ? " · Sorare didn't list the scrapped ones" : ""}`;
-  if (top.length) h += box(`<div class="pl" style="margin-bottom:6px">Most pulled players (kept or scrapped)</div><div class="row sm">${top.map((t) =>
-    `<div class="card"><div class="cimg">${t.picture ? `<img src="${pesc(t.picture)}" alt="">` : `<div class="noimg">${pesc(t.name)}</div>`}</div>
-      <div class="badge"><div class="top">${t.stars ? `${t.stars}★` : ""}</div><div class="mid">${t.n}</div><div class="range">${t.n === 1 ? "pull" : "pulls"}</div></div></div>`).join("")}</div>
-    <div class="pl" style="margin-top:6px;font-size:11px">${pesc(srcLine)}</div>`);
-  const bs = stats.find((x) => x.taskLineup);
-  if (bs) h += box(`<div class="prow"><span>${pesc(bs.label || "Best lineup")}</span><b>${Math.round(bs.taskLineup.score)} pts</b></div>
-    <div class="row sm">${bs.taskLineup.taskAppearances.map((a) => `<div class="card"><div class="cimg">${a.card?.pictureUrl ? `<img src="${pesc(a.card.pictureUrl)}" alt="">` : `<div class="noimg">${pesc(a.anyPlayer?.displayName || "")}</div>`}</div>
-      <div class="badge"><div class="mid">${a.score != null ? Math.round(a.score) : "–"}</div></div></div>`).join("")}</div>`);
-  const pc = P.packCheck;
-  if (pc) {
-    const pct = (x) => `${Math.round(x * 100)}%`;
-    h += `<div class="box"><div class="pl" style="margin-bottom:6px">Pack check: ${PACK_N} × ${pesc(pc.pack?.title || "Platinum pack")}</div>`;
-    if (!pc.pack) h += `<div class="pl">No Platinum pack found on sale${pc.packsSeen?.length ? ` (seen: ${pesc(pc.packsSeen.join(", "))})` : ""}</div>`;
-    else if (!pc.results?.length) h += `<div class="pl">${pc.tasks?.length ? "All your collection milestones are done, or none can move with new cards" : "No collection milestones found"}</div>`;
-    else h += pc.results.slice(0, 10).map((x) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid rgba(255,255,255,.08)">
-        <div style="min-width:0"><div style="font-size:13px;font-weight:700">${pesc(x.title)}</div>
-          <div class="pl">${x.progress}/${x.target} · needs ${x.need} new · reward ${pesc(rewardText(x.rewards))}</div>
-          <div class="pl">expect ${x.expNew.toFixed(1)} new from the packs (counting ${pesc(x.basis)}; ${x.eligible} in the pack)</div></div>
-        <div style="font-size:20px;font-weight:800;color:${x.chance >= 0.5 ? "#7CFC9A" : x.chance >= 0.15 ? "#ffd54a" : "#ff8a8a"}">${pct(x.chance)}</div></div>`).join("") +
-      `<div class="pl" style="margin-top:6px;font-size:11px">Chance the ${PACK_N} packs alone finish each milestone, from Sorare's per-player odds; a player counts once, only if you don't own him now.</div>`;
-    if (pc.errors?.length) h += `<div class="pl" style="font-size:11px;color:#ffb84a">${pesc(pc.errors.join(" · ")).slice(0, 240)}</div>`;
-    h += `</div>`;
-  }
-  if (P.errors.length) h += `<div class="crit" style="font-size:11px">Couldn't read: ${pesc(P.errors.join(" · ")).slice(0, 300)}</div>`;
-  return h;
 }
 
 // ---------- Simulation and optimiser ----------
@@ -1806,10 +1582,6 @@ async function run(startPage, existingWv) {
     .edge { color:#7CFC9A; } .edge.neg { color:#ff8a8a; }
     .pname { text-align:center; font-size:18px; font-weight:800; margin-top:10px; }
     .row.sm { gap:5px; }
-    #profpage { height:calc(100vh - 34px); overflow-y:auto; -webkit-overflow-scrolling:touch; padding-bottom:30px; }
-    #profbody > .pbox { margin:10px 0; } #profbody .row.sm { margin:6px 0 0; } #profbody .badge { min-height:0; }
-    #profbody .noimg { font-size:11px; }
-    #profbody .cimg { aspect-ratio: 0.615; } #profbody .cimg img { width:100%; height:100%; object-fit:contain; display:block; }
     .row.sm .card { width:calc((100vw - 40px) / 5); }
     .row.sm .top, .row.sm .teams, .row.sm .range { font-size:10px; }
     .row.sm .v { margin:0 2px; font-size:9px; }
@@ -1976,9 +1748,6 @@ ${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " 
           ? `<a class="swap" id="swap" href="sorare-action://swap">Change pick to ${esc(picker.name)}</a>` : ""}
         ${picker.injury !== "None" ? `<div class="crit" style="color:#ffb84a">${esc(picker.injury)}</div>` : ""}`;
     })() : `<div class="crit">No player with a Sorare projection tonight</div>`}
-  </div><div class="page" id="profpage">
-    <div class="chance">Profile</div>
-    <div id="profbody"><div class="crit">Loading your packs and stats…</div></div>
   </div>`}</div>
   ${singlePage ? "" : '<div class="dots" id="dots"></div>'}
   <script>
@@ -1988,11 +1757,7 @@ ${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " 
     const goHome = () => { pg.style.scrollSnapType = "none"; pg.scrollLeft = home * pg.clientWidth; pg.style.scrollSnapType = ""; draw(home); };
     goHome();
     window.addEventListener("load", goHome);
-    // the Profile page (last) loads in the background once this page is up, so it's ready when you get there
-    let profAsked = false;
-    const profLoad = () => { if (!profAsked && document.getElementById("profpage")) { profAsked = true; location.href = "sorare-action://profile"; } };
     pg.addEventListener("scroll", () => draw(Math.round(pg.scrollLeft / pg.clientWidth)));
-    window.addEventListener("load", () => setTimeout(profLoad, 400));
     // tap a teammate's name: show or hide their lineup
     // squad rows as tall as the screen allows with room for all 10 squad lineups (no scrolling)
     function fitMates() {
@@ -2070,24 +1835,9 @@ ${arcViews.map((v) => `<div class="arcv${anyLiveHead && arcViews.length > 1 ? " 
     const wv = existingWv || new WebView();
     let swapping = false;
     let submittingTeam = false, submittingArc = false;
-    let refreshing = false, profileStarted = false;
+    let refreshing = false;
     wv.shouldAllowRequest = (req) => {
       const u = String(req.url);
-      if (u.startsWith("sorare-action://profile")) {
-        if (profileStarted) return false;   // once per run: only a new run or pull-to-refresh loads it again
-        profileStarted = true;
-        (async () => {
-          let html;
-          try { html = profileHtml(await fetchProfile()); }
-          catch (err) { html = `<div class="crit">Couldn't load your profile: ${esc(err.message)}</div>`; console.log("Profile: " + err.stack); }
-          await wv.evaluateJavaScript(`(() => { const b = document.getElementById("profbody"); if (!b) return 1;
-            const t = document.createElement("div"); t.innerHTML = ${JSON.stringify(html)};
-            const imgs = [...t.querySelectorAll("img")].map((im) => new Promise((r) => { const p = new Image(); p.onload = p.onerror = r; p.src = im.src; }));
-            Promise.race([Promise.all(imgs), new Promise((r) => setTimeout(r, 6000))]).then(() => { b.replaceChildren(...t.childNodes); });
-            return 1; })()`).catch(() => {});
-        })();
-        return false;
-      }
       if (u.startsWith("sorare-action://player")) {
         const e = REG[parseInt((u.match(/i=(\d+)/) || [])[1] ?? "-1", 10)];
         if (e) (async () => {
