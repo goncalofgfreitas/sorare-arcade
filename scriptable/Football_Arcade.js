@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.0817";
+const SCRIPT_VERSION = "20270101.0928";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -356,12 +356,19 @@ async function fetchData() {
     const req = tries[i]();
     req.timeoutInterval = 15;
     try {
-      const d = await loadJson(req, "Football ranges (GitHub)");
-      if (d && Array.isArray(d.players)) return d;
-      last = "file not in the expected shape";
-    } catch (e) { last = e.message; console.log(last); }
+      const text = await req.loadString();
+      const code = req.response?.statusCode;
+      if (code && code !== 200) { last = `HTTP ${code}`; continue; }
+      // NaN isn't valid JSON: read it as null
+      const d = JSON.parse(String(text).replace(/([:\[,])\s*(NaN|-?Infinity)\b/g, "$1null"));
+      if (d && Array.isArray(d.players)) {
+        d.matchdays = (d.matchdays || []).map((x) => String(x).replace(" ", "T"));
+        return d;
+      }
+      last = "the ranges file isn't in the expected shape";
+    } catch (e) { last = `the ranges file couldn't be read (${e.message.slice(0, 60)})`; console.log(last); }
   }
-  return { ok: false, note: `GitHub is not answering right now: ${last}`.slice(0, 160), players: [] };
+  return { ok: false, note: `Football ranges: ${last}`.slice(0, 160), players: [] };
 }
 
 // ---------- Simulation ----------

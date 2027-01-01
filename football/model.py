@@ -112,8 +112,8 @@ def build_features(df):
     games["allowed10"] = games.groupby(["opp", "position"])["m"].transform(lambda s: s.shift(1).rolling(10, min_periods=2).mean())
     df = df.merge(games[["game_id", "opp", "position", "allowed10"]], how="left", on=["game_id", "opp", "position"])
     df["opp_pos_allowed10"] = df.pop("allowed10")
-    comps = sorted(df["competition"].dropna().unique())
-    df["comp"] = df["competition"].map({c: i for i, c in enumerate(comps)}).astype(float)
+    # fixed league codes (same as the models were trained with); other leagues get none
+    df["comp"] = df["competition"].map({c: i for i, c in enumerate(sorted(LEAGUES))}).astype(float)
     return df
 
 
@@ -408,7 +408,7 @@ def predict():
     now = datetime.now(timezone.utc)
     out = []
     for i, ((gid, slug), r) in enumerate(up.iterrows()):
-        odds = [r.get("odds_start"), r.get("odds_sub"), r.get("odds_out")]
+        odds = [None if pd.isna(o) else o for o in (r.get("odds_start"), r.get("odds_sub"), r.get("odds_out"))]
         has_odds = all(o is not None and not pd.isna(o) for o in odds) and sum(odds) > 0
         if full[i]:
             ms, mb, msp = Pf["p_start"][i], Pf["p_bench"][i], Pf["p_subplay"][i]
@@ -430,12 +430,15 @@ def predict():
             p_bench = w * o_b + (1 - w) * (1 - ms) * mb
         else:
             p_start, p_bench = ms, (1 - ms) * mb
-        if r.get("suspended"):
+        injured = isinstance(r.get("injury"), str) and r.get("injury").strip() != ""
+        if r.get("suspended") is True:
             p_start = p_bench = 0.0
-        elif r.get("injury") and not (has_odds and odds[0] / sum(odds) > 0.5):
+        elif injured and not (has_odds and odds[0] / sum(odds) > 0.5):
             p_start, p_bench = p_start * 0.1, p_bench * 0.2
         p_sub = p_bench * msp
         p_play = float(min(1.0, p_start + p_sub))
+        if p_play < 0.03:
+            continue
         q = combine(p_start, p_sub, qs, qb) if p_play > 0.005 else np.array(qs)
         kick = pd.Timestamp(r["kickoff"])
         out.append({
@@ -452,7 +455,7 @@ def predict():
             "p_goal_assist": round(float(p_start * gs_ + p_sub * gb_), 3),
             "sorare_proj": None if pd.isna(X["sproj"].iloc[i]) else round(float(X["sproj"].iloc[i]), 1),
             "odds_start": round(odds[0] / sum(odds), 3) if has_odds else None,
-            "injury": r.get("injury"), "suspended": bool(r.get("suspended")),
+            "injury": r.get("injury") if isinstance(r.get("injury"), str) else None, "suspended": bool(r.get("suspended")),
             "l5": None if pd.isna(X["sc_l5"].iloc[i]) else round(float(X["sc_l5"].iloc[i]), 1),
             "l15": None if pd.isna(X["sc_l15"].iloc[i]) else round(float(X["sc_l15"].iloc[i]), 1),
         })
@@ -461,12 +464,13 @@ def predict():
     md0 = pd.Timestamp(upr.get("window", [now.isoformat()])[0])
     write_json(WORK / "football.json", {
         "ok": True, "generated": now.isoformat(), "set": upr.get("set"),
-        "matchdays": [str(md0), str(md0 + pd.Timedelta(days=1)), str(md0 + pd.Timedelta(days=2))],
+        "matchdays": [(md0 + pd.Timedelta(days=k)).isoformat() for k in range(3)],
         "games": int(up.reset_index()["game_id"].nunique()), "team_calibration": None,
         "calibration": json.loads((MODELS / "calibration.json").read_text()) if (MODELS / "calibration.json").exists() else None,
         "model_check": {k: v for k, v in (rep.get("model") or {}).items() if k != "decisive_bands"},
         "players": out})
     log.info("football.json: %d players in %d games", len(out), up.reset_index()["game_id"].nunique())
+    report("football_json", {"players": len(out), "in_set": sum(1 for p in out if p["in_set"]), "bytes": (WORK / "football.json").stat().st_size})
 
 
 if __name__ == "__main__":

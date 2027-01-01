@@ -76,8 +76,19 @@ class Sorare:
         raise RuntimeError("Sorare query kept failing")
 
 
+def _clean(x):
+    """valid JSON only: NaN / infinity become null (the phone's reader refuses them)"""
+    if isinstance(x, float):
+        return None if x != x or x in (float("inf"), float("-inf")) else x
+    if isinstance(x, dict):
+        return {k: _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    return x
+
+
 def write_json(path, obj):
-    Path(path).write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str), encoding="utf-8")
+    Path(path).write_text(json.dumps(_clean(obj), ensure_ascii=False, separators=(",", ":"), default=str, allow_nan=False), encoding="utf-8")
 
 
 def report(key, value):
