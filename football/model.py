@@ -64,6 +64,8 @@ def build_features(df):
     df["started"] = np.where(fin, (pd.to_numeric(df.get("gameStarted"), errors="coerce").fillna(0) > 0).astype(float), np.nan)
     df["sheet"] = np.where(fin, (pd.to_numeric(df.get("onGameSheet"), errors="coerce").fillna(0) > 0).astype(float), np.nan)
     df["decisive"] = np.where(fin, (df["n_pos_decisive"].fillna(0) > 0).astype(float), np.nan)
+    ga_n = pd.to_numeric(df.get("goals"), errors="coerce").fillna(0) + pd.to_numeric(df.get("goalAssist"), errors="coerce").fillna(0)
+    df["ga"] = np.where(fin, (ga_n > 0).astype(float), np.nan)
     pl = df["played"] == 1
     df["sc_p"] = df["score"].where(pl)
     df["aa_p"] = df["all_around"].where(pl) if "all_around" in df else np.nan
@@ -148,11 +150,13 @@ def fit_all(d):
         for a in QS:
             M[f"q_{name}_{a}"] = fit_q(part[FEATS], part["score"], a)
         M[f"dec_{name}"] = fit_clf(part[FEATS], part["decisive"])
+        M[f"ga_{name}"] = fit_clf(part[FEATS], part["ga"])
     # players with no history here: Sorare's projection and position only (started games)
     sp = s1[s1["sproj"].notna()]
     for a in QS:
         M[f"pq_{a}"] = fit_q(sp[PROJ_FEATS], sp["score"], a)
     M["pdec"] = fit_clf(sp[PROJ_FEATS], sp["decisive"])
+    M["pga"] = fit_clf(sp[PROJ_FEATS], sp["ga"])
     return M
 
 
@@ -187,12 +191,14 @@ def combine(ps, pplay_sub, qs_start, qs_sub):
 def predict_parts(M, X, proj_only=False):
     if proj_only:
         qs = fix_q(np.column_stack([M[f"pq_{a}"].predict(X[PROJ_FEATS]) for a in QS]))
-        return {"q_start": qs, "q_sub": qs * 0.55, "dec_start": M["pdec"].predict_proba(X[PROJ_FEATS])[:, 1]}
+        return {"q_start": qs, "q_sub": qs * 0.55, "dec_start": M["pdec"].predict_proba(X[PROJ_FEATS])[:, 1],
+                "ga_start": M["pga"].predict_proba(X[PROJ_FEATS])[:, 1]}
     out = {"p_start": M["start"].predict_proba(X[FEATS])[:, 1], "p_bench": M["bench"].predict_proba(X[FEATS])[:, 1],
            "p_subplay": M["subplay"].predict_proba(X[FEATS])[:, 1]}
     for name in ("start", "sub"):
         out[f"q_{name}"] = fix_q(np.column_stack([M[f"q_{name}_{a}"].predict(X[FEATS]) for a in QS]))
         out[f"dec_{name}"] = M[f"dec_{name}"].predict_proba(X[FEATS])[:, 1]
+        out[f"ga_{name}"] = M[f"ga_{name}"].predict_proba(X[FEATS])[:, 1]
     return out
 
 
@@ -239,6 +245,10 @@ def backtest(d):
             bands.append({"band": f"{lo:.0%}-{hi:.0%}", "n": int(m.sum()), "predicted": round(float(pd_[m].mean()), 3), "seen": round(float(seen[m].mean()), 3)})
     res["decisive_bands"] = bands
     res["decisive_auc"] = round(float(roc_auc_score(seen, pd_)), 3) if seen.sum() > 0 else None
+    pga = P["p_start"] * P["ga_start"] + (1 - P["p_start"]) * P["p_bench"] * P["p_subplay"] * P["ga_sub"]
+    sga = te["ga"].fillna(0).to_numpy()
+    res["goal_assist_auc"] = round(float(roc_auc_score(sga, pga)), 3) if sga.sum() > 0 else None
+    res["goal_assist_pred_vs_seen"] = [round(float(pga.mean()), 3), round(float(sga.mean()), 3)]
     top = np.argsort(-pd_)[: max(1, len(pd_) // 100)]
     res["decisive_top1pct_seen"] = round(float(seen[top].mean()), 3)
     res["pplay_vs_seen"] = [round(float(pplay.mean()), 3), round(float(te["played"].mean()), 3)]
@@ -324,12 +334,14 @@ def predict():
         if full[i]:
             ms, mb, msp = Pf["p_start"][i], Pf["p_bench"][i], Pf["p_subplay"][i]
             qs, qb, ds, db = Pf["q_start"][i], Pf["q_sub"][i], Pf["dec_start"][i], Pf["dec_sub"][i]
+            gs_, gb_ = Pf["ga_start"][i], Pf["ga_sub"][i]
             model = "full"
         else:
             # no history: start chance from Sorare's odds if any, else from whether Sorare projects him at all
             ms = 0.6 if not pd.isna(X["sproj"].iloc[i]) else 0.15
             mb, msp = 0.6, 0.5
             qs, qb, ds, db = Pp["q_start"][i], Pp["q_sub"][i], Pp["dec_start"][i], Pp["dec_start"][i] * 0.35
+            gs_, gb_ = Pp["ga_start"][i], Pp["ga_start"][i] * 0.35
             model = "projection"
         if has_odds:
             tot = float(sum(odds))
@@ -356,6 +368,7 @@ def predict():
             "p_start": round(float(p_start), 3), "p_play": round(p_play, 3),
             **{k: round(float(v), 1) for k, v in zip(("q10", "q25", "q50", "q75", "q90"), q)},
             "p_decisive": round(float(p_start * ds + p_sub * db), 3),
+            "p_goal_assist": round(float(p_start * gs_ + p_sub * gb_), 3),
             "sorare_proj": None if pd.isna(X["sproj"].iloc[i]) else round(float(X["sproj"].iloc[i]), 1),
             "odds_start": round(odds[0] / sum(odds), 3) if has_odds else None,
             "injury": r.get("injury"), "suspended": bool(r.get("suspended")),
