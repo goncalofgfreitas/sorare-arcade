@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.1447";
+const SCRIPT_VERSION = "20270101.1511";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -560,14 +560,17 @@ function candidates(pool, extraBans = null) {
   }
   return [...found.values()];
 }
+// a card's bonus in a lineup: Sorare adds the captain's bonus to the card's own (+5% card, captain +50% -> +55%)
+const effB = (p, capB) => (p.bonus ?? 1) + (p.captain ? capB || 0 : 0);
+
 // chance and average of a lineup, with its best captain (his score counts capB more); returns the captain's index
-function evalTeam(sims, team, target, capB, onlyCaps = null) {
+function evalTeam(sims, team, target, capB, onlyCaps = null, bon = null) {
   let best = null;
   for (const c of capB > 0 ? (onlyCaps || team) : [null]) {
     let hits = 0, sum = 0;
     for (let i = 0; i < N_SIMS; i++) {
       let tot = 0; for (const j of team) tot += sims[j][i];
-      if (c != null) tot += capB * sims[c][i];
+      if (c != null) tot += capB * sims[c][i] / (bon?.[c] || 1);   // the captain's bonus on his score before his card bonus
       sum += tot; if (tot >= target) hits++;
     }
     const p = hits / N_SIMS, mean = sum / N_SIMS;
@@ -578,9 +581,10 @@ function evalTeam(sims, team, target, capB, onlyCaps = null) {
 function bestLineup(pool, target, shared = null, capB = 0) {
   if (pool.length < TEAM_SIZE) return null;
   const sims = pool.map((p, i) => shared?.[i] || simulatePlayer(p, N_SIMS));
+  const bon = pool.map((p) => p.bonus || 1);
   let best = null;
   for (const team of candidates(pool)) {
-    const e = evalTeam(sims, team, target, capB);
+    const e = evalTeam(sims, team, target, capB, null, bon);
     if (!best || e.p > best.p || (e.p === best.p && e.mean > best.mean)) best = { team, ...e };
   }
   if (!best) return null;
@@ -598,9 +602,9 @@ function bestLineup(pool, target, shared = null, capB = 0) {
         if (!validTeam(pool, team)) continue;
         const s = sims[k];
         for (const c of capB > 0 ? [...new Set([best.cap !== out ? best.cap : null, k].filter((x) => x != null))] : [null]) {
-          const cs = c != null ? sims[c] : null;
+          const cs = c != null ? sims[c] : null, cf = c != null ? capB / bon[c] : 0;
           let hits = 0, sum = 0;
-          for (let i = 0; i < N_SIMS; i++) { const tot = restSum[i] + s[i] + (cs ? capB * cs[i] : 0); sum += tot; if (tot >= target) hits++; }
+          for (let i = 0; i < N_SIMS; i++) { const tot = restSum[i] + s[i] + (cs ? cf * cs[i] : 0); sum += tot; if (tot >= target) hits++; }
           const p = hits / N_SIMS, mean = sum / N_SIMS;
           if (p > best.p || (p === best.p && mean > best.mean + 0.5)) { best = { team, p, mean, cap: c }; improved = true; break; }
         }
@@ -610,14 +614,14 @@ function bestLineup(pool, target, shared = null, capB = 0) {
     }
     if (!improved) break;
   }
-  Object.assign(best, evalTeam(sims, best.team, target, capB));   // the best captain of the final five
+  Object.assign(best, evalTeam(sims, best.team, target, capB, null, bon));   // the best captain of the final five
   best.sims = sims;
   return best;
 }
 function lineupChance(team, target, capB = 0) {
   const sims = team.map((p) => simulatePlayer(p, N_SIMS));
   const capIdx = team.findIndex((p) => p.captain);
-  const e = evalTeam(sims, team.map((_, i) => i), target, capB, capIdx >= 0 ? [capIdx] : null);
+  const e = evalTeam(sims, team.map((_, i) => i), target, capB, capIdx >= 0 ? [capIdx] : null, team.map((p) => p.bonus || 1));
   return { p: e.p, mean: e.mean, cap: e.cap };
 }
 function correctedChance(p, target, cal) {
@@ -628,7 +632,7 @@ function correctedChance(p, target, cal) {
 }
 
 // Team: highest chance that the squad's top 3 lineups reach the step target; each player simulated once
-function teamPlan(pool, squad, bySlug, fixed = null, capB = 0) {
+function teamPlan(pool, squad, bySlug, fixed = null, capB = 0, current = null) {
   const T = squad.target, N = N_SIMS;
   const raw = new Map(), zeros = new Float64Array(N);
   const rawSim = (slug) => {
@@ -638,7 +642,7 @@ function teamPlan(pool, squad, bySlug, fixed = null, capB = 0) {
   for (const r of pool) raw.set(r.player_slug, simulatePlayer({ ...r, bonus: 1 }, N));
   const lineupTotal = (players) => {
     const tot = new Float64Array(N);
-    for (const pl of players) { const s = rawSim(pl.slug), b = pl.bonus * (pl.captain ? 1 + capB : 1); for (let i = 0; i < N; i++) tot[i] += s[i] * b; }
+    for (const pl of players) { const s = rawSim(pl.slug), b = effB(pl, capB); for (let i = 0; i < N; i++) tot[i] += s[i] * b; }
     return tot;
   };
   const others = squad.lineups.filter((l) => !l.mine).map((l) => ({ ...l, tot: lineupTotal(l.players) }));
@@ -655,15 +659,20 @@ function teamPlan(pool, squad, bySlug, fixed = null, capB = 0) {
   // my lineup's total; captain: the card with the highest average
   const capOf = (team) => (capB > 0 ? team.reduce((b, j) => (rangeMean(pool[j]) * pool[j].bonus > rangeMean(pool[b]) * pool[b].bonus ? j : b), team[0]) : null);
   const sumOf = (team) => { const M = new Float64Array(N), c = capOf(team);
-    for (const j of team) { const s = raw.get(pool[j].player_slug), b = pool[j].bonus * (j === c ? 1 + capB : 1); for (let i = 0; i < N; i++) M[i] += s[i] * b; } return M; };
+    for (const j of team) { const s = raw.get(pool[j].player_slug), b = pool[j].bonus + (j === c ? capB : 0); for (let i = 0; i < N; i++) M[i] += s[i] * b; } return M; };
   if (fixed) {
     const M = new Float64Array(N);
-    for (const r of fixed) { if (r.missing) continue; const s = simulatePlayer({ ...r, bonus: 1 }, N), b = r.bonus * (r.captain ? 1 + capB : 1); for (let i = 0; i < N; i++) M[i] += s[i] * b; }
+    for (const r of fixed) { if (r.missing) continue; const s = simulatePlayer({ ...r, bonus: 1 }, N), b = effB(r, capB); for (let i = 0; i < N; i++) M[i] += s[i] * b; }
     best = { team: null, p: chanceWith(M), mean: M.reduce((a, b) => a + b, 0) / N, M };
   } else {
     for (const team of candidates(pool, banTheirs)) {
       const M = sumOf(team), p = chanceWith(M), mean = M.reduce((a, b) => a + b, 0) / N;
       if (!best || p > best.p || (p === best.p && mean > best.mean)) best = { team, p, mean, M, cap: capOf(team) };
+    }
+    // your submitted lineup stays the suggestion unless another is clearly better (over 1 point of chance)
+    if (current && current.length === TEAM_SIZE && validTeam(pool, current)) {
+      const M = sumOf(current), p = chanceWith(M), mean = M.reduce((a, b) => a + b, 0) / N;
+      if (!best || best.p - p <= 0.01) best = { team: [...current].sort((a, b) => a - b), p, mean, M, cap: capOf(current) };
     }
   }
   if (best) {
@@ -733,6 +742,9 @@ async function run(startPage, existingWv) {
   }
   const [capArc, capSq] = await Promise.all([fetchCaptainBonus("CAREER"), fetchCaptainBonus("SQUAD")]);
   const CAP_A = capArc ?? 0, CAP_S = capSq ?? 0;
+  const cardBonus = (rows, cap) => { for (const r of rows || []) if (r.captain && cap > 0 && r.bonus - cap >= 0.999) r.bonus = Math.round((r.bonus - cap) * 1000) / 1000; };
+  cardBonus(submitted, CAP_A);
+  if (squad) { cardBonus(squad.mySub, CAP_S); for (const l of squad.lineups) cardBonus(l.players, CAP_S); }
   if (updated === "installed" && (await offerRestart()) === "restart") return "restart";
   const dailyPick = daily?.pick || null, dailyTask = daily?.task || null;
 
@@ -856,10 +868,11 @@ async function run(startPage, existingWv) {
   const myTeamRows = (squad?.mySub || []).map(rowOf);
   const myTeamStarted = myTeamRows.some((r) => (!r.missing && r.started) || (r.lv && r.lv.state !== "pre")) || !!squad?.mySub?.live;
   const plan = squad && !squadClaim && !squad.retryNote && squad.play !== false && (myTeamStarted || teamPool.length >= TEAM_SIZE)
-    ? teamPlan(teamPool, squad, bySlug, myTeamStarted ? myTeamRows : null, CAP_S) : null;
+    ? teamPlan(teamPool, squad, bySlug, myTeamStarted ? myTeamRows : null, CAP_S,
+        (squad?.mySub || []).map((r) => teamPool.findIndex((x) => x.player_slug === r.slug)).filter((i) => i >= 0)) : null;
   const teamCards = slotOrdered(myTeamStarted ? myTeamRows : plan?.best?.team
     ? plan.best.team.map((i) => ({ ...teamPool[i], captain: i === plan.best.cap || (plan.best.cap == null && i === plan.best.team[0]), capB: CAP_S })) : []);
-  const arcKey = (rows) => rows.map((r) => `${r.player_slug || r.slug}@${Math.round((r.bonus || 1) * 100)}`).sort().join(",");
+  const arcKey = (rows) => rows.map((r) => `${r.player_slug || r.slug}${r.captain ? "*" : ""}`).sort().join(",");
   const teamSame = !!squad?.mySub && !!plan?.best?.team && arcKey(squad.mySub) === arcKey(teamCards);
   const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
 
@@ -880,12 +893,12 @@ async function run(startPage, existingWv) {
       now += sc;
       if (!lv || lv.state === "pre") {
         const t = bySlug.get(pl.slug);
-        const s = t ? simulatePlayer({ ...t, bonus: pl.bonus * (pl.captain ? 1 + capB : 1) }, LIVE_N) : null;
+        const s = t ? simulatePlayer({ ...t, bonus: effB(pl, capB) }, LIVE_N) : null;
         if (s) for (let i = 0; i < LIVE_N; i++) sims[i] += s[i];
         continue;
       }
       const share = shareLeft(lv), base = baseSim(pl.slug);
-      const eb = pl.bonus * (pl.captain ? 1 + capB : 1);
+      const eb = effB(pl, capB);
       for (let i = 0; i < LIVE_N; i++) sims[i] += share > 0 && base && sc > 0 ? (1 - share) * sc + share * Math.max(sc * 0.6, base[i] * eb) : sc;
     }
     let m = 0; for (let i = 0; i < LIVE_N; i++) m += sims[i];
@@ -910,7 +923,7 @@ async function run(startPage, existingWv) {
   let expected = result ? Math.round(result.mean) : null;
   const avgRows = team.filter((p) => !p.missing && p.q10 != null);
   if (result && avgRows.length) {
-    const r = roundToTotal(avgRows.map((p) => rangeMean(p) * p.bonus * (p.captain ? 1 + CAP_A : 1)));
+    const r = roundToTotal(avgRows.map((p) => rangeMean(p) * effB(p, CAP_A)));
     avgRows.forEach((p, i) => shownAvg.set(p, r.ints[i]));
     if (avgRows.length === team.length) expected = r.total;
   }
@@ -952,8 +965,8 @@ async function run(startPage, existingWv) {
       <div class="badge">
         <div class="top">${p.captain ? `<span class="cap">C</span>` : ""}<span class="pos">${esc(p.pos || p.position || "")}</span>${p.bonus > 1 ? `<span class="bonus">+${Math.round((p.bonus - 1) * 100)}%</span>` : ""}</div>
         <div class="teams">${tm(first, isHome)}<span class="v">v</span>${tm(second, !isHome)}</div>
-        ${liveBits(p) || `<div class="mid">${p.missing ? "–" : p.avgShow ?? (ctx === "arcade" ? shownAvg.get(p) : null) ?? Math.round(rangeMean(p) * p.bonus * (p.captain ? 1 + (p.capB ?? 0) : 1))}</div>
-        <div class="range">${p.missing ? "no range" : `${Math.round(p.q10 * p.bonus * (p.captain ? 1 + (p.capB ?? 0) : 1))}–${Math.round(p.q90 * p.bonus * (p.captain ? 1 + (p.capB ?? 0) : 1))}`}</div>
+        ${liveBits(p) || `<div class="mid">${p.missing ? "–" : p.avgShow ?? (ctx === "arcade" ? shownAvg.get(p) : null) ?? Math.round(rangeMean(p) * effB(p, p.capB))}</div>
+        <div class="range">${p.missing ? "no range" : `${Math.round(p.q10 * effB(p, p.capB))}–${Math.round(p.q90 * effB(p, p.capB))}`}</div>
         ${(!p.lv || p.lv.state === "pre") && p.kickoff ? `<div class="tip">${esc(kickLabel(p))}</div>` : ""}${playLine}`}
       </div></div>`;
   };
@@ -1019,7 +1032,7 @@ async function run(startPage, existingWv) {
     else if (res) {
       sugg = res.team.map((i) => ({ ...pl[i], captain: CAP_A > 0 ? i === res.cap : false }));
       if (!sugg.some((p) => p.captain)) sugg[sugg.map((p) => rangeMean(p) * p.bonus).reduce((b, v, i, a) => (v > a[b] ? i : b), 0)].captain = true;
-      const r = roundToTotal(sugg.map((p) => rangeMean(p) * p.bonus * (p.captain ? 1 + CAP_A : 1)));
+      const r = roundToTotal(sugg.map((p) => rangeMean(p) * effB(p, CAP_A)));
       const t2 = sugg.map((p, i) => ({ ...p, view: key, avgShow: r.ints[i], capB: CAP_A }));
       rows = slotOrder(t2); exp = r.total;
       same = !!submitted?.length && arcKey(sugg) === arcKey(submitted);
@@ -1063,9 +1076,9 @@ async function run(startPage, existingWv) {
     <div class="foot">${esc(info)}</div>`;
 
   const mateRow = (o, k, num) => `<div class="mate${o.me ? " me" : ""}" onclick="tog(${k})"><span class="who">${esc(o.user)}</span><span class="num">${num}</span></div>
-    <div class="mate-team" id="mt${k}"><div class="row sm">${(o.players || []).map((pl) => card(rowOf(pl), "mate")).join("")}</div></div>`;
+    <div class="mate-team" id="mt${k}"><div class="row sm">${(o.players || []).map((pl) => card({ ...rowOf(pl), capB: CAP_S }, "mate")).join("")}</div></div>`;
   const matesList = (mine) => [...(plan?.others || []), ...(mine?.length ? [{ user: squad.me, me: true, players: mine,
-      mean: mine.reduce((a, pl) => { const r = rowOf(pl); return a + (r.missing ? 0 : rangeMean(r) * r.bonus); }, 0) }] : [])]
+      mean: mine.reduce((a, pl) => { const r = rowOf(pl); return a + (r.missing ? 0 : rangeMean(r) * effB(r, CAP_S)); }, 0) }] : [])]
     .sort((x, y) => (y.mean ?? 0) - (x.mean ?? 0)).map((o, k) => mateRow(o, k, `expected ${Math.round(o.mean ?? 0)}`)).join("");
   const teamPage = !squad ? "" : `<div class="page">
     <div class="chance">${squadClaim || squad.retryNote || squad.play === false ? "Team" : `Team: ${plan?.best ? pct(plan.best.p) : "–"}`}</div>
@@ -1076,7 +1089,7 @@ async function run(startPage, existingWv) {
     : plan?.best ? `<div class="cmp"><div><div class="n">${Math.round(plan.best.teamMean)}</div><div class="l">expected (top 3)</div></div>
         <div class="s" style="color:${plan.best.teamMean > squad.target ? "#7CFC9A" : "#ff8a8a"}">${sign(Math.round(plan.best.teamMean), squad.target)}</div>
         <div><div class="n">${squad.target}</div><div class="l">target</div></div></div>
-      <div class="row sm">${(() => { const r = roundToTotal(teamCards.map((c) => (c.missing ? 0 : rangeMean(c) * (c.bonus || 1) * (c.captain ? 1 + CAP_S : 1)))); return teamCards.map((c, i) => card({ ...c, capB: CAP_S, avgShow: r.ints[i] }, "team")).join(""); })()}</div>
+      <div class="row sm">${(() => { const r = roundToTotal(teamCards.map((c) => (c.missing ? 0 : rangeMean(c) * effB(c, CAP_S)))); return teamCards.map((c, i) => card({ ...c, capB: CAP_S, avgShow: r.ints[i] }, "team")).join(""); })()}</div>
       ${squad.play === true ? `<div class="crit" id="curteam">${teamSame ? "This is your current lineup ✓" : squad.mySub ? (myTeamStarted ? "Your submitted lineup · games under way" : "Your current lineup is different") : "No lineup submitted yet"}</div>` : ""}
       ${showTeamSubmit ? `<a class="swap" id="teamsub" href="sorare-action://team">${squad.mySub ? "Replace my lineup with this one" : "Submit this lineup"}</a>` : ""}
       <div class="mates" id="tmates">${matesList(squad.mySub)}</div>
