@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.1236";
+const SCRIPT_VERSION = "20270101.1425";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -233,6 +233,38 @@ function slotOrdered(players) {
   }
   return [...out, ...left];
 }
+// the step's bench: your cards Sorare lets you use in this step, each with its bench id and the games it can score in
+async function fetchBench(mode) {
+  const q = (withGames) => `query B($after: String) { currentUser { setBoard(mode: ${mode}, sport: FOOTBALL) { myCurrentStep {
+    myFilteredBench(filters: { includeUsed: true }, first: 100, after: $after) { pageInfo { hasNextPage endCursor }
+      nodes { anyPlayer { slug } bonus ... on ComposeTeamBenchCard { id position anyCard { slug } }
+        ${withGames ? "eligiblePlayerGameScores { anyGame { id date } }" : ""} } } } } } }`;
+  for (const withGames of [true, false]) {
+    try {
+      const map = new Map();
+      let after = null;
+      for (let page = 0; page < 10; page++) {
+        const conn = (await gql(q(withGames), { after })).currentUser?.setBoard?.myCurrentStep?.myFilteredBench;
+        if (!conn) break;
+        for (const n of conn.nodes || []) {
+          const slug = n?.anyPlayer?.slug;
+          if (!slug || !n.id) continue;
+          const row = { benchId: n.id, cardSlug: n.anyCard?.slug || null, bonus: n.bonus ?? null,
+            games: (n.eligiblePlayerGameScores || []).map((x) => x?.anyGame).filter((g) => g?.id) };
+          const cur = map.get(slug);
+          if (!cur || (row.bonus ?? 1) > (cur.bonus ?? 1)) map.set(slug, row);
+        }
+        if (!conn.pageInfo?.hasNextPage) break;
+        after = conn.pageInfo.endCursor;
+      }
+      if (map.size) { map.withGames = withGames; return map; }
+      if (withGames) continue;
+      return map;
+    } catch (e) { console.log(`Bench (${mode}) not readable${withGames ? " with games" : ""}: ${e.message.slice(0, 160)}`); }
+  }
+  return null;
+}
+
 // the game each card counts in for this step, as Sorare has it (its own id, the one the lineup must name)
 async function stepGames(stepId, players) {
   const plain = (id) => String(id).split(":").pop();
@@ -252,25 +284,41 @@ async function stepGames(stepId, players) {
     return { id: (mine || next || gs[0]).id };
   });
 }
-async function submitStepLineup(stepId, lineupId, players) {
+async function submitStepLineup(stepId, lineupId, players, bench = null) {
   if (!stepId) throw new Error("no step found");
   players = slotOrdered(players);
   const plain = (id) => String(id).split(":").pop();
-  const elig = await stepGames(stepId, players);
+  const now = Date.now();
+  // the bench's card, bench id and game when Sorare listed them; else ask each card for its eligible game
+  const fromBench = players.map((p) => bench?.get(p.player_slug) || null);
+  if (bench?.size) {
+    const out = players.filter((p, i) => !fromBench[i]).map((p) => p.name);
+    if (out.length) throw new Error(`Sorare doesn't list ${out.join(", ")} for this step`);
+  }
+  const elig = fromBench.every((b) => b?.games?.length) ? null : await stepGames(stepId, players);
   if (elig) {
-    const out = players.filter((p, i) => elig[i].none).map((p) => p.name);
+    const out = players.filter((p, i) => elig[i].none && !fromBench[i]?.games?.length).map((p) => p.name);
     if (out.length) throw new Error(`Sorare says ${out.join(", ")} can't score in this step`);
   }
-  const games = players.map((p, i) => elig?.[i]?.id || p.game_id || null);
+  const pickGame = (b, p) => {
+    if (!b?.games?.length) return null;
+    const mine = b.games.find((g) => plain(g.id) === plain(p.game_id || ""));
+    const next = [...b.games].filter((g) => !g.date || new Date(g.date).getTime() > now).sort((x, y) => new Date(x.date) - new Date(y.date))[0];
+    return (mine || next || b.games[0]).id;
+  };
+  const games = players.map((p, i) => pickGame(fromBench[i], p) || elig?.[i]?.id || p.game_id || null);
+  players = players.map((p, i) => ({ ...p, card_slug: fromBench[i]?.cardSlug || p.card_slug, benchId: fromBench[i]?.benchId || null }));
   if (players.some((p) => !p.card_slug)) throw new Error("card ids missing");
   const m = `mutation M($input: upsertStepLineupInput!) { upsertStepLineup(input: $input) {
     errors { message } lineup { ... on TaskLineupInterface { id taskAppearances { anyPlayer { slug } } } } } }`;
   const want = players.map((p) => p.player_slug).sort().join(",");
   let lastErr = "";
   const errs = [];
-  for (const sid of [...new Set([stepId, plain(stepId)])]) for (const gv of ["full", "none", "plain"]) {
+  const withBench = players.every((p) => p.benchId);
+  for (const sid of [...new Set([stepId, plain(stepId)])]) for (const bv of withBench ? [true, false] : [false]) for (const gv of ["full", "none", "plain"]) {
     const appearances = players.map((p, i) => {
       const a = { index: i, cardSlug: p.card_slug };
+      if (bv) a.composeTeamBenchObjectId = p.benchId;
       if (gv !== "none" && games[i]) a.gameId = gv === "plain" ? plain(games[i]) : games[i];
       return a;
     });
@@ -639,8 +687,9 @@ let RUN_LINES = [];
 
 async function run(startPage, existingWv) {
   const t0 = Date.now();
-  let [cards, board, data, background, squad, submitted, daily, updated] = await Promise.all(
-    [fetchCards(), fetchBoard(), fetchData(), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), existingWv ? null : UPDATE]);
+  let [cards, board, data, background, squad, submitted, daily, updated, arcBench, squadBench] = await Promise.all(
+    [fetchCards(), fetchBoard(), fetchData(), fetchBackground(), fetchSquad(), fetchSubmitted(), fetchDailyPick(), existingWv ? null : UPDATE,
+     fetchBench("CAREER"), fetchBench("SQUAD")]);
   if (updated === "installed" && (await offerRestart()) === "restart") return "restart";
   const dailyPick = daily?.pick || null, dailyTask = daily?.task || null;
 
@@ -693,7 +742,11 @@ async function run(startPage, existingWv) {
     subRows.some((r) => (!r.missing && r.started) || (r.lv && r.lv.state !== "pre")));
 
   const today = buildPool(cards, bySlug, 0), both = buildPool(cards, bySlug, 1);
-  const pool = today.pool;
+  // only cards the step's bench lists (when Sorare gave the bench)
+  const onBench = (bench) => (r) => !bench?.size || bench.has(r.player_slug);
+  const pool = today.pool.filter(onBench(arcBench));
+  both.pool = both.pool.filter(onBench(arcBench));
+  const teamPool = today.pool.filter(onBench(squadBench));
   const pool2 = [...pool, ...both.pool.filter((r) => r.day === 1 && !pool.some((x) => x.player_slug === r.player_slug))];
   let result = null, chance = null, result2 = null, chance2 = null, submittedTeam = null;
   const cal = data.calibration || null;
@@ -739,9 +792,9 @@ async function run(startPage, existingWv) {
   // ---------- Team ----------
   const myTeamRows = (squad?.mySub || []).map(rowOf);
   const myTeamStarted = myTeamRows.some((r) => (!r.missing && r.started) || (r.lv && r.lv.state !== "pre")) || !!squad?.mySub?.live;
-  const plan = squad && !squadClaim && !squad.retryNote && squad.play !== false && (myTeamStarted || pool.length >= TEAM_SIZE)
-    ? teamPlan(pool, squad, bySlug, myTeamStarted ? myTeamRows : null) : null;
-  const teamCards = slotOrdered(myTeamStarted ? myTeamRows : plan?.best?.team ? plan.best.team.map((i) => pool[i]) : []);
+  const plan = squad && !squadClaim && !squad.retryNote && squad.play !== false && (myTeamStarted || teamPool.length >= TEAM_SIZE)
+    ? teamPlan(teamPool, squad, bySlug, myTeamStarted ? myTeamRows : null) : null;
+  const teamCards = slotOrdered(myTeamStarted ? myTeamRows : plan?.best?.team ? plan.best.team.map((i) => teamPool[i]) : []);
   const arcKey = (rows) => rows.map((r) => `${r.player_slug || r.slug}@${Math.round((r.bonus || 1) * 100)}`).sort().join(",");
   const teamSame = !!squad?.mySub && !!plan?.best?.team && arcKey(squad.mySub) === arcKey(teamCards);
   const showTeamSubmit = squad?.play === true && !!plan?.best?.team && !myTeamStarted && !teamSame && !!squad.stepId;
@@ -957,7 +1010,7 @@ async function run(startPage, existingWv) {
       <div class="mates" id="tmates">${matesList(squad.mySub)}</div>
       ${showTeamSubmit ? `<template id="tmatesAfter">${matesList(teamCards.map((c) => ({ slug: c.player_slug, name: c.name, bonus: c.bonus, picture: c.picture })))}</template>` : ""}`
     : squad.play === false ? "" : `<div class="crit">Not enough of your players in today's matchday</div>`}
-    <div class="foot">tap a name to see the lineup · simulated chance (no correction yet)</div></div>`;
+    <div class="foot">tap a name to see the lineup · simulated chance (no correction yet) · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}</div></div>`;
 
   const pickId = picker ? REG.push({ p: { ...picker, bonus: 1, lv: pickLocked ? dailyPick?.live : null }, ctx: "pick" }) - 1 : null;
   const actionsTxt = dailyTask?.actions?.length ? dailyTask.actions.join(", ") : gaOnly ? "goals and assists" : "any decisive action";
@@ -1133,7 +1186,7 @@ async function run(startPage, existingWv) {
         (async () => {
           await setBtn(`arcsub${k}`, "Submitting…", "busy");
           try {
-            await submitStepLineup(board.myCurrentStep.id, submitted?.lineupId || null, v.sugg);
+            await submitStepLineup(board.myCurrentStep.id, submitted?.lineupId || null, v.sugg, arcBench);
             v.showSub = false;
             const others = arcViews.filter((o) => o.key !== k && o.sugg);
             await wv.evaluateJavaScript(`(() => { const b = document.getElementById("arcsub${k}"); if (b) b.remove();
@@ -1151,7 +1204,7 @@ async function run(startPage, existingWv) {
         (async () => {
           await setBtn("teamsub", "Submitting…", "busy");
           try {
-            await submitStepLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => pool[i]));
+            await submitStepLineup(squad.stepId, squad.myLineupId, plan.best.team.map((i) => teamPool[i]), squadBench);
             await wv.evaluateJavaScript(`(() => { const b = document.getElementById("teamsub"); if (b) b.remove();
               const c = document.getElementById("curteam"); if (c) c.textContent = "This is your current lineup ✓";
               const m = document.getElementById("tmates"), a = document.getElementById("tmatesAfter"); if (m && a) { m.innerHTML = a.innerHTML; a.remove(); }
