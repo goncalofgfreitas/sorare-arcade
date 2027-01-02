@@ -11,7 +11,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270101.1924";
+const SCRIPT_VERSION = "20270102.1233";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -180,7 +180,9 @@ async function fetchBackground() {
 }
 
 // ---------- Live scores (Sorare) ----------
-const LIVE_FIELDS = `score scoreStatus game { id statusTyped minute homeScore awayScore periodType }`;
+// the minute and period only exist on a football game, not on every game type, so they are asked for "on Game"
+const LIVE_FIELDS = `score scoreStatus game { id date statusTyped homeScore awayScore ... on Game { minute periodType } }`;
+const BASIC_FIELDS = `score scoreStatus game { id date statusTyped }`;
 async function gqlLive(withLive, withoutLive, label) {
   try { return await gql(withLive); } catch (e) {
     console.log(`${label}: live fields refused, reading without them (${e.message.slice(0, 120)})`);
@@ -210,7 +212,7 @@ const isLiveOn = (players) => !!players && players.some((p) => p.live && p.live.
 async function fetchSubmitted() {
   try {
     const q = (live) => `query { currentUser { setBoard(mode: CAREER, sport: FOOTBALL) { myCurrentStep { myLineups {
-      ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus captain ${live ? LIVE_FIELDS : ""}
+      ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus captain ${live ? LIVE_FIELDS : BASIC_FIELDS}
         anyPlayer { slug displayName ... on Player { averageScore(type: LAST_FIFTEEN_SO5_AVERAGE_SCORE) } } pictureUrl } } } } } } }`;
     const lineups = (await gqlLive(q(true), q(false), "Arcade lineup")).currentUser.setBoard?.myCurrentStep?.myLineups || [];
     const l = lineups.find((x) => x?.taskAppearances?.length);
@@ -363,7 +365,7 @@ async function fetchDailyPick() {
   try {
     const q = (live) => `query { currentUser { setPlayTasks(sport: FOOTBALL) { ... on DecisivePlayerPickerTask { id title mode decisiveActions decisiveStats
       taskAppearances { locked status anyPlayer { slug displayName } card { pictureUrl }
-        ${live ? LIVE_FIELDS.replace("game { id statusTyped", "game { id date statusTyped") : "game { date statusTyped }"} } } } } }`;
+        ${live ? LIVE_FIELDS : BASIC_FIELDS} } } } } }`;
     const tasks = (await gqlLive(q(true), q(false), "Daily pick")).currentUser.setPlayTasks || [];
     const t = tasks.find((x) => x?.id);
     DAILY_TASK_ID = t?.id || null;
@@ -406,10 +408,10 @@ async function fetchSquad() {
   try {
     const q = (live) => `query { currentUser { slug nickname squad(sport: FOOTBALL) { playsCurrentMatchday captain { slug nickname } }
       setBoard(mode: SQUAD, sport: FOOTBALL) { title myCurrentStep { id level target state
-      myLineups { ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus captain ${live ? LIVE_FIELDS : ""}
+      myLineups { ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus captain ${live ? LIVE_FIELDS : BASIC_FIELDS}
         anyPlayer { slug displayName } pictureUrl } } }
       ... on SquadStep { acknowledged squadLeaderboardLineups(top: 10) { lineup { ... on TaskLineup { id
-        user { slug nickname } taskAppearances { index bonus captain ${live ? LIVE_FIELDS : ""}
+        user { slug nickname } taskAppearances { index bonus captain ${live ? LIVE_FIELDS : BASIC_FIELDS}
           anyPlayer { slug displayName } pictureUrl } } } } } } } } }`;
     const d = (await gqlLive(q(true), q(false), "Squad")).currentUser;
     const st = d?.setBoard?.myCurrentStep;
@@ -904,7 +906,10 @@ async function run(startPage, existingWv) {
   const taskStats = (dailyTask?.stats || []).map(String);
   const gaOnly = taskStats.length > 0 && taskStats.every((s) => /goal|assist/i.test(s) && !/conceded|own/i.test(s));
   const pickChanceOf = (r) => (r ? (gaOnly ? r.p_goal_assist : r.p_decisive) ?? null : null);
-  const pickPool = [...bySlug.values()].filter((r) => r.day === 0 && !r.started && !r.suspended && !r.out && r.lineup !== "out" && pickChanceOf(r) != null);
+  // the football picker only takes players whose card you own
+  const ownedSlugs = new Set(cards.map((c) => c?.anyPlayer?.slug).filter(Boolean));
+  const pickPool = [...bySlug.values()].filter((r) => r.day === 0 && !r.started && !r.suspended && !r.out && r.lineup !== "out" &&
+    pickChanceOf(r) != null && ownedSlugs.has(r.player_slug));
   const cardPic = new Map(cards.filter((c) => c?.anyPlayer?.slug && c.pictureUrl).map((c) => [c.anyPlayer.slug, c.pictureUrl]));
   let picker = [...pickPool].sort((a, b) => pickChanceOf(b) - pickChanceOf(a) || b.p_start - a.p_start)[0] || null;
   if (picker) picker = { ...picker, picture: cardPic.get(picker.player_slug) || null };
