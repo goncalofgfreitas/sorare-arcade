@@ -14,7 +14,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270102.1237";
+const SCRIPT_VERSION = "20270102.1245";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
@@ -184,7 +184,8 @@ async function fetchBackground() {
 
 // ---------- Live scores (Sorare) ----------
 // the minute and period only exist on a football game, not on every game type, so they are asked for "on Game"
-const LIVE_FIELDS = `score scoreStatus game { id date statusTyped homeScore awayScore ... on Game { minute periodType } }`;
+const LIVE_FIELDS = `score scoreStatus game { id date statusTyped homeScore awayScore homeTeam { slug code name } awayTeam { slug code name }
+  ... on Game { minute periodType } }`;
 const BASIC_FIELDS = `score scoreStatus game { id date statusTyped }`;
 async function gqlLive(withLive, withoutLive, label) {
   try { return await gql(withLive); } catch (e) {
@@ -201,7 +202,9 @@ function parseLive(a) {
   else if (gs === "played") state = ss === "DID_NOT_PLAY" ? "dnp" : "final";
   else if (!gs && (ss === "FINAL" || ss === "REVIEWING")) state = "final";
   return { state, score: a.score || 0, minute: g.minute || 0, half: g.periodType === "HALF_TIME" || g.periodType === "HALFTIME",
-    homeScore: g.homeScore ?? null, awayScore: g.awayScore ?? null };
+    homeScore: g.homeScore ?? null, awayScore: g.awayScore ?? null,
+    home: g.homeTeam?.code || g.homeTeam?.name?.slice(0, 3).toUpperCase() || null, away: g.awayTeam?.code || g.awayTeam?.name?.slice(0, 3).toUpperCase() || null,
+    homeSlug: g.homeTeam?.slug || null, awaySlug: g.awayTeam?.slug || null };
 }
 // share of the game still to play, from the minute
 function shareLeft(lv) {
@@ -216,12 +219,13 @@ async function fetchSubmitted() {
   try {
     const q = (live) => `query { currentUser { setBoard(mode: CAREER, sport: FOOTBALL) { myCurrentStep { myLineups {
       ... on TaskLineupInterface { id hasLiveGames taskAppearances { index bonus captain ${live ? LIVE_FIELDS : BASIC_FIELDS}
-        anyPlayer { slug displayName ... on Player { averageScore(type: LAST_FIFTEEN_SO5_AVERAGE_SCORE) } } pictureUrl } } } } } } }`;
+        anyPlayer { slug displayName ... on Player { position averageScore(type: LAST_FIFTEEN_SO5_AVERAGE_SCORE) } } pictureUrl } } } } } } }`;
     const lineups = (await gqlLive(q(true), q(false), "Arcade lineup")).currentUser.setBoard?.myCurrentStep?.myLineups || [];
     const l = lineups.find((x) => x?.taskAppearances?.length);
     if (!l) return [];
     const players = [...l.taskAppearances].sort((a, b) => a.index - b.index).map((a) => ({
-      slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, bonus: a.bonus ?? 1, captain: !!a.captain, picture: a.pictureUrl || null, live: parseLive(a) }));
+      slug: a.anyPlayer?.slug, name: a.anyPlayer?.displayName, bonus: a.bonus ?? 1, captain: !!a.captain, picture: a.pictureUrl || null, live: parseLive(a),
+      pos: POS_OF[a.anyPlayer?.position] || null }));
     players.live = !!l.hasLiveGames;
     players.lineupId = l.id || null;
     return players;
@@ -363,20 +367,21 @@ async function submitStepLineup(stepId, lineupId, players, bench = null) {
 }
 
 // ---------- Daily pick (Sorare: DecisivePlayerPickerTask) ----------
-let DAILY_TASK_ID = null;
+let DAILY_TASK_ID = null, DAILY_INFO = null;
 async function fetchDailyPick() {
   try {
-    const q = (live) => `query { currentUser { setPlayTasks(sport: FOOTBALL) { ... on DecisivePlayerPickerTask { id title mode decisiveActions decisiveStats
+    const q = (live) => `query { currentUser { setPlayTasks(sport: FOOTBALL) { __typename ... on DecisivePlayerPickerTask { id title mode decisiveActions decisiveStats
       taskAppearances { locked status anyPlayer { slug displayName } card { pictureUrl }
         ${live ? LIVE_FIELDS : BASIC_FIELDS} } } } } }`;
     const tasks = (await gqlLive(q(true), q(false), "Daily pick")).currentUser.setPlayTasks || [];
     const t = tasks.find((x) => x?.id);
     DAILY_TASK_ID = t?.id || null;
+    DAILY_INFO = t ? null : `Sorare lists no decisive picker task for football${tasks.length ? ` (tasks: ${[...new Set(tasks.map((x) => x?.__typename))].join(", ")})` : ""}`;
     const a = t?.taskAppearances?.[0];
     return { task: t ? { mode: t.mode, actions: t.decisiveActions || [], stats: t.decisiveStats || [], title: t.title } : null,
       pick: a?.anyPlayer?.slug ? { slug: a.anyPlayer.slug, name: a.anyPlayer.displayName, locked: !!a.locked, status: a.status || null,
         gameStatus: a.game?.statusTyped || null, picture: a.card?.pictureUrl || null, live: parseLive(a) } : null };
-  } catch (e) { console.log("Couldn't read your daily pick: " + e.message); return { task: null, pick: null }; }
+  } catch (e) { console.log("Couldn't read your daily pick: " + e.message); DAILY_INFO = `Couldn't read your daily pick: ${e.message.slice(0, 140)}`; return { task: null, pick: null }; }
 }
 async function changeDailyPick(playerSlug, gameId) {
   if (!DAILY_TASK_ID) throw new Error("no daily pick task found");
@@ -467,6 +472,48 @@ async function fetchLineups(gameIds) {
   }));
   return out;
 }
+// Sorare's start odds (SorareInside, read with your login) for the players of these games: {slug: {s, b, o, rel}}
+async function fetchOdds(gameIds, wanted) {
+  const out = new Map();
+  await Promise.all([...gameIds].slice(0, 25).map(async (gid) => {
+    try {
+      const g = (await gql(`query O($id: ID!) { anyGame(id: $id) { ... on Game { playerGameScores { ... on PlayerGameScore {
+        anyPlayer { slug } footballPlayerGameStats { footballPlayingStatusOdds { starterOddsBasisPoints substituteOddsBasisPoints nonPlayingOddsBasisPoints reliability } } } } } } }`, { id: gid })).anyGame;
+      for (const sc of g?.playerGameScores || []) {
+        const slug = sc?.anyPlayer?.slug, o = sc?.footballPlayerGameStats?.footballPlayingStatusOdds;
+        if (!slug || !o || (wanted && !wanted.has(slug))) continue;
+        const tot = (o.starterOddsBasisPoints || 0) + (o.substituteOddsBasisPoints || 0) + (o.nonPlayingOddsBasisPoints || 0);
+        if (tot > 0) out.set(slug, { s: o.starterOddsBasisPoints / tot, b: o.substituteOddsBasisPoints / tot, rel: o.reliability || null });
+      }
+    } catch (e) { console.log(`Start odds of ${gid} not readable: ${e.message.slice(0, 120)}`); }
+  }));
+  return out;
+}
+// his score if he plays, mixing his start range (share w) and his sub range: the five points of the mix
+function mixRange(qs, qb, w) {
+  if (w >= 0.995 || !qb) return qs;
+  if (w <= 0.005) return qb;
+  const n = 3000, k = Math.round(n * w);
+  const a = simulatePlayer({ q10: qs[0], q25: qs[1], q50: qs[2], q75: qs[3], q90: qs[4], p_play: 1, bonus: 1 }, k);
+  const b = simulatePlayer({ q10: qb[0], q25: qb[1], q50: qb[2], q75: qb[3], q90: qb[4], p_play: 1, bonus: 1 }, n - k);
+  const v = Float64Array.from([...a, ...b]).sort();
+  return QS.map((q) => v[Math.min(n - 1, Math.floor(q * n))]);
+}
+// Sorare's odds decide most of his start and bench chances (80%, the model the rest): he may know of a
+// rotation, a knock or a coach's hint the model can't see
+function applyOdds(p, o) {
+  if (!p.qs || p.lineup) return;
+  const W = 0.8;
+  const mBench = p.p_subplay > 0 ? Math.max(0, (p.p_play - p.p_start) / p.p_subplay) : 1 - p.p_start;
+  const pS = W * o.s + (1 - W) * p.p_start, pB = W * o.b + (1 - W) * mBench;
+  const pSub = pB * (p.p_subplay ?? 0.4), pPlay = Math.min(1, pS + pSub);
+  p.odds_start = o.s; p.p_start = pS; p.p_play = pPlay;
+  if (pPlay > 0.005) [p.q10, p.q25, p.q50, p.q75, p.q90] = mixRange(p.qs, p.qb, pS / pPlay);
+  if (p.dec_s != null) p.p_decisive = pS * p.dec_s + pSub * (p.dec_b ?? 0);
+  if (p.ga_s != null) p.p_goal_assist = pS * p.ga_s + pSub * (p.ga_b ?? 0);
+  p.oddsUsed = true;
+}
+
 // a player's numbers once his team's lineup is out: starter -> his "if he starts" range, bench -> his
 // "if he comes on" range with his chance of coming on, not in the squad -> out
 function applyLineup(p, role) {
@@ -812,6 +859,12 @@ async function run(startPage, existingWv) {
       if (l && l.teams.has(p.team)) applyLineup(p, l.roles.get(p.player_slug) || "out");
     }
     data.lineupsLive = lu.size;
+    // Sorare's start odds for your own players' games (today and tomorrow, not started, lineup not out yet)
+    const mine = new Set(cards.map((c) => c?.anyPlayer?.slug).filter(Boolean));
+    const oddsGames = new Set((data.players || []).filter((p) => mine.has(p.player_slug) && !p.lineup && new Date(p.kickoff).getTime() > Date.now()).map((p) => p.game_id));
+    const odds = oddsGames.size ? await fetchOdds(oddsGames, mine) : new Map();
+    for (const p of data.players || []) { const o = odds.get(p.player_slug); if (o && mine.has(p.player_slug)) applyOdds(p, o); }
+    data.oddsRead = odds.size;
   }
   // every player in the window, with the matchday he plays on (0 = today's, 1 = tomorrow's; 07:00 to 07:00 UTC)
   const md0 = data.matchdays?.[0] ? new Date(data.matchdays[0]).getTime() : Date.now();
@@ -849,7 +902,10 @@ async function run(startPage, existingWv) {
   const rowOf = (a) => {
     const t = bySlug.get(a.slug) || (data.players || []).find((p) => p.player_slug === a.slug);
     return t ? { ...t, pos: t.pos || t.position, name: a.name, bonus: a.bonus, captain: !!a.captain, picture: a.picture, lv: a.live, day: t.day ?? 0 }
-      : { player_slug: a.slug, name: a.name, bonus: a.bonus, picture: a.picture, lv: a.live, missing: true, captain: !!a.captain };
+      : { player_slug: a.slug, name: a.name, bonus: a.bonus, picture: a.picture, lv: a.live, missing: true, captain: !!a.captain,
+          pos: a.pos || POS_OF[cards.find((c) => c?.anyPlayer?.slug === a.slug)?.positionTyped] || null,
+          // a game outside the file's window (e.g. yesterday's): its teams come from Sorare's live data
+          team_code: a.live?.home || null, opp_code: a.live?.away || null, is_home: true };
   };
   const subRows = (submitted || []).map(rowOf);
   const subLocked = subRows.length > 0 && (!!submitted?.live || board?.myCurrentStep?.state === "LIVE" ||
@@ -999,7 +1055,7 @@ async function run(startPage, existingWv) {
   const games0 = new Set([...bySlug.values()].filter((p) => p.day === 0).map((p) => p.game_id)).size;
   const games1 = new Set([...bySlug.values()].filter((p) => p.day === 1).map((p) => p.game_id)).size;
   const started0 = new Set([...bySlug.values()].filter((p) => p.day === 0 && p.started).map((p) => p.game_id)).size;
-  const info = `${games0} games today${started0 ? ` (${started0 >= games0 ? "all" : started0} started)` : ""} · ${games1} tomorrow · ranges ${ageMin ?? "?"} min old · captain ${capArc != null ? `+${Math.round(capArc * 100)}%` : "bonus not found"}${(() => { const n = new Set((data.players || []).filter((p) => p.lineup).map((p) => p.game_id)).size; return n ? ` · lineups out for ${n} game${n > 1 ? "s" : ""}` : ""; })()} · ${((Date.now() - t0) / 1000).toFixed(1)}s · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}`;
+  const info = `${games0} games today${started0 ? ` (${started0 >= games0 ? "all" : started0} started)` : ""} · ${games1} tomorrow · ranges ${ageMin ?? "?"} min old · captain ${capArc != null ? `+${Math.round(capArc * 100)}%` : "bonus not found"}${(() => { const n = new Set((data.players || []).filter((p) => p.lineup).map((p) => p.game_id)).size; return n ? ` · lineups out for ${n} game${n > 1 ? "s" : ""}` : ""; })()} · Sorare start odds for ${data.oddsRead || 0} of your players · ${((Date.now() - t0) / 1000).toFixed(1)}s · v${SCRIPT_VERSION.slice(4, 8)}.${SCRIPT_VERSION.slice(9)}`;
   console.log(lines.join("\n") + "\n" + info);
   RUN_LINES = lines;
   if (!config.runsInApp) return;
@@ -1177,7 +1233,8 @@ async function run(startPage, existingWv) {
       ${pickStatus}
       ${altBest && !pickLocked ? `<div class="crit">Next best: ${esc(altBest.name)} ${pct(pickChanceOf(altBest))}</div>` : ""}
       ${dailyPick && !pickLocked ? `<div class="crit" id="curpick">${dailyPick.slug === picker.player_slug ? "This is your current pick ✓" : `Your current pick: ${esc(dailyPick.name)}`}</div>` : ""}
-      ${DAILY_TASK_ID && !pickLocked && dailyPick?.slug !== picker.player_slug ? `<a class="swap" id="swap" href="sorare-action://swap">Change pick to ${esc(picker.name)}</a>` : ""}`
+      ${DAILY_TASK_ID && !pickLocked && dailyPick?.slug !== picker.player_slug ? `<a class="swap" id="swap" href="sorare-action://swap">${dailyPick ? "Change pick to" : "Pick"} ${esc(picker.name)}</a>` : ""}
+      ${DAILY_INFO ? `<div class="crit" style="font-size:11px;color:#ffb84a">${esc(DAILY_INFO)}</div>` : ""}`
     : `<div class="crit">${DAILY_TASK_ID ? "No player left to play in today's matchday" : "No daily pick today"}</div>`}
   </div>`;
 
