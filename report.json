@@ -1,0 +1,157 @@
+{
+ "history": {
+  "when": "2027-01-02T00:55:05.100072+00:00",
+  "days_fetched": 4,
+  "games": 11,
+  "days_missing": 0,
+  "rows": 394659,
+  "errors": [],
+  "top4_competitions_seen": [
+   "premier-league-gb-eng"
+  ],
+  "other_competitions_seen": 4
+ },
+ "competitions": {
+  "football-league-championship": "English Second Division Players",
+  "premier-league-gb-eng": "English League Players",
+  "premiership-gb-sct": "Scottish Premiership",
+  "primeira-liga-pt": "Primeira Liga"
+ },
+ "upcoming": {
+  "when": "2027-01-02T12:02:04.035482+00:00",
+  "lineups_known": 261,
+  "window": [
+   "2027-01-02T07:00:00+00:00",
+   "2027-01-04T07:00:00+00:00"
+  ],
+  "set": "divination",
+  "games": 61,
+  "games_in_set": 27,
+  "rows": 3962,
+  "with_odds": false,
+  "set_competitions": [
+   "English League Players",
+   "LALIGA EA Sports",
+   "Ligue 1"
+  ],
+  "notes": []
+ },
+ "last_run": {
+  "when": "2027-01-02T12:02:50.925535+00:00",
+  "steps": [
+   "fetch_upcoming.py",
+   "model.py train?",
+   "model.py predict"
+  ],
+  "failed": []
+ },
+ "model": {
+  "train_rows": 270285,
+  "test_rows": 24251,
+  "test_from": "2026-09-23",
+  "start_auc": 0.92,
+  "start_brier": 0.1102,
+  "starters_pinball_model": 4.888,
+  "starters_cover_10_90": 0.771,
+  "starters_median_mae": 14.08,
+  "starters_mae_sorare_proj": 14.31,
+  "starters_mae_model_same_rows": 14.08,
+  "all_mae_expected": 13.42,
+  "all_bias_expected": 0.02,
+  "decisive_bands": [
+   {
+    "band": "0%-5%",
+    "n": 10902,
+    "predicted": 0.013,
+    "seen": 0.013
+   },
+   {
+    "band": "5%-10%",
+    "n": 4504,
+    "predicted": 0.076,
+    "seen": 0.082
+   },
+   {
+    "band": "10%-20%",
+    "n": 5935,
+    "predicted": 0.139,
+    "seen": 0.145
+   },
+   {
+    "band": "20%-30%",
+    "n": 2082,
+    "predicted": 0.242,
+    "seen": 0.268
+   },
+   {
+    "band": "30%-45%",
+    "n": 755,
+    "predicted": 0.346,
+    "seen": 0.354
+   },
+   {
+    "band": "45%-100%",
+    "n": 73,
+    "predicted": 0.53,
+    "seen": 0.534
+   }
+  ],
+  "decisive_auc": 0.804,
+  "goal_assist_auc": 0.835,
+  "goal_assist_pred_vs_seen": [
+   0.068,
+   0.07
+  ],
+  "decisive_top1pct_seen": 0.438,
+  "pplay_vs_seen": [
+   0.516,
+   0.517
+  ],
+  "arcade_calibration": {
+   "a": 1.072,
+   "b": -0.039,
+   "c": 0.093
+  },
+  "arcade_check": {
+   "cases": 7938,
+   "bands": [
+    {
+     "raw": "0%-10%",
+     "n": 3640,
+     "raw_avg": 0.026,
+     "seen": 0.017
+    },
+    {
+     "raw": "10%-30%",
+     "n": 1462,
+     "raw_avg": 0.187,
+     "seen": 0.181
+    },
+    {
+     "raw": "30%-50%",
+     "n": 1007,
+     "raw_avg": 0.397,
+     "seen": 0.408
+    },
+    {
+     "raw": "50%-70%",
+     "n": 918,
+     "raw_avg": 0.598,
+     "seen": 0.592
+    },
+    {
+     "raw": "70%-90%",
+     "n": 895,
+     "raw_avg": 0.79,
+     "seen": 0.794
+    }
+   ]
+  },
+  "trained": "2027-01-02T00:56:53.729772+00:00"
+ },
+ "football_json": {
+  "players": 3535,
+  "in_set": 1354,
+  "bytes": 2752409
+ }
+}
