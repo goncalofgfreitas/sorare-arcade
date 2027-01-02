@@ -1,3 +1,6 @@
+// Variables used by Scriptable.
+// These must be at the very top of the file. Do not edit.
+// icon-color: deep-green; icon-glyph: futbol;
 // Sorare Football Arcade: the best lineup for your current step, your Team lineup and the daily pick.
 //
 // Reads from Sorare (signed in as you): your Arcade step and lives, your football cards with their
@@ -11,7 +14,7 @@
 // (and caches the session token in sorare_jwt).
 
 // ---------- Updates ----------
-const SCRIPT_VERSION = "20270102.1233";
+const SCRIPT_VERSION = "20270102.1237";
 const REPO_RAW = "https://raw.githubusercontent.com/goncalofgfreitas/sorare-arcade/main/scriptable";
 async function selfUpdate() {
   try {
